@@ -1,0 +1,17 @@
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Local dependencies and Connector state
+node_modules/
+*.log
+/TTPQ AI Studio Connection/
+
+# Build output (keep the installer source and macOS launcher tracked)
+*.ccx
+/TTPQ-AI-Studio-Windows.zip
+
+# Local character reference library
+/profile-da-duyet/
