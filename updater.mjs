@@ -161,25 +161,161 @@ async function upiaPath() {
   return null;
 }
 
-// Install the plugin through Adobe's installer; if that is not possible, leave the .ccx in
-// Downloads so the user can double-click it.
+const pluginStatePath = join(root, 'plugin-install.json');
+const pluginName = 'TTPQ AI Studio';
+
+async function readPluginState() {
+  try {
+    return JSON.parse(await readFile(pluginStatePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function writePluginState(state) {
+  await writeFile(pluginStatePath, JSON.stringify({ ...state, at: Date.now() }, null, 2), { mode: 0o600 });
+}
+
+export async function photoshopRunning() {
+  if (process.env.TTPQ_PHOTOSHOP_RUNNING) return process.env.TTPQ_PHOTOSHOP_RUNNING === '1'; // tests only
+  try {
+    if (process.platform === 'win32') {
+      return /^"Photoshop\.exe"/im.test(await run('tasklist.exe', ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq Photoshop.exe']));
+    }
+    return (await run('/bin/ps', ['-axco', 'command'])).split('\n').some(line => line.trim().startsWith('Adobe Photoshop'));
+  } catch {
+    return false;
+  }
+}
+
+// Versions of this plugin Adobe's installer reports (one per Photoshop version); empty when
+// it cannot tell. Lines look like " Enabled    TTPQ AI Studio      0.6.1".
+async function listedVersions(upia) {
+  try {
+    const output = await run(upia, [process.platform === 'darwin' ? '--list' : '/list', 'all'], undefined, 60_000);
+    return output.split(/\r?\n/).filter(text => text.includes(pluginName))
+      .map(text => text.match(/(\d+\.\d+\.\d+)\s*$/)?.[1]).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+// Install the plugin through Adobe's installer and check the version it reports. When that
+// fails, leave the .ccx in Downloads so the user can double-click it.
+// Windows: Creative Cloud refuses some Photoshop installs ("Compatible app required"), so the
+// plugin is unpacked into Photoshop's all-users plugin folder by install-plugin.ps1, which
+// needs Administrator rights (Windows shows its permission prompt).
+async function installCcxWindows(path, version, upia, signal) {
+  const script = join(appDir, 'install-plugin.ps1');
+  if (!await exists(script)) return 'Thiếu install-plugin.ps1 trong thư mục Connector.';
+  if (upia && (await listedVersions(upia)).length) {
+    await run(upia, ['/remove', pluginName], signal, 120_000).catch(() => {});
+  }
+  const resultFile = join(root, 'plugin-install-result.json');
+  await rm(resultFile, { force: true });
+  const quote = value => "'" + String(value).replaceAll("'", "''") + "'";
+  const args = `-NoProfile -ExecutionPolicy Bypass -File "${script}" -Package "${path}" -UserAppData "${process.env.APPDATA || ''}" -Result "${resultFile}"`;
+  const command = `try { Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ${quote(args)} } catch { exit 3 }`;
+  try {
+    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], signal, 600_000);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return 'Chưa được cấp quyền quản trị (Administrator) để cài plugin.';
+  }
+  let result = null;
+  try {
+    result = JSON.parse((await readFile(resultFile, 'utf8')).replace(/^\uFEFF/, ''));
+  } catch {}
+  await rm(resultFile, { force: true });
+  if (!result) return 'Trình cài plugin không trả kết quả.';
+  if (!result.ok) return 'Cài plugin lỗi: ' + result.error;
+  if (result.version !== version) return 'Đã cài plugin ' + result.version + ' thay vì ' + version + '.';
+  return null;
+}
+
 async function installCcx(path, version, signal) {
   if (process.env.TTPQ_SKIP_PLUGIN_INSTALL === '1') return { pluginInstalled: false, manualCcx: null }; // tests only
   const upia = await upiaPath();
-  if (upia) {
+  let problem = 'Không tìm thấy trình cài plugin của Adobe (Creative Cloud).';
+  if (process.platform === 'win32') {
+    problem = await installCcxWindows(path, version, upia, signal);
+    if (!problem) return { pluginInstalled: true, manualCcx: null };
+  } else if (upia) {
     try {
       await run(upia, [process.platform === 'darwin' ? '--install' : '/install', path], signal, 180_000);
-      return { pluginInstalled: true, manualCcx: null };
+      const listed = await listedVersions(upia);
+      if (!listed.length || listed.includes(version)) return { pluginInstalled: true, manualCcx: null };
+      problem = 'Adobe vẫn báo plugin ' + listed.join(', ') + ' sau khi cài ' + version + '.';
     } catch (error) {
       if (signal?.aborted) throw error;
-      console.log('[TTPQ] Trình cài plugin của Adobe báo lỗi: ' + error.message);
+      problem = 'Trình cài plugin của Adobe báo lỗi: ' + error.message;
     }
   }
+  console.log('[TTPQ] ' + problem);
   const downloads = join(homedir(), 'Downloads');
   await mkdir(downloads, { recursive: true });
   const manualCcx = join(downloads, `TTPQ AI Studio ${version}.ccx`);
   await copyFile(path, manualCcx);
-  return { pluginInstalled: false, manualCcx };
+  return { pluginInstalled: false, manualCcx, problem };
+}
+
+// Photoshop keeps the running plugin and Adobe's installer does not reliably replace it while
+// Photoshop is open, so the plugin is installed once Photoshop has quit.
+async function installPluginWhenClosed(version, signal) {
+  if (!await exists(ccxCopy)) return { pluginInstalled: false, pluginPending: false, manualCcx: null };
+  if (await photoshopRunning()) {
+    await writePluginState({ state: 'waiting', version });
+    console.log('[TTPQ] Sẽ cài plugin ' + version + ' khi Photoshop được tắt.');
+    startPluginWatcher();
+    return { pluginInstalled: false, pluginPending: true, manualCcx: null };
+  }
+  await writePluginState({ state: 'installing', version });
+  const result = await installCcx(ccxCopy, version, signal);
+  await writePluginState({ state: result.pluginInstalled ? 'installed' : 'failed', version, manualCcx: result.manualCcx, error: result.problem });
+  return { ...result, pluginPending: false };
+}
+
+let watcher = null;
+export function startPluginWatcher() {
+  if (watcher) return;
+  watcher = setInterval(async () => {
+    if (watcher.busy) return;
+    watcher.busy = true;
+    try {
+      const state = await readPluginState();
+      if (state?.state !== 'waiting') {
+        clearInterval(watcher);
+        watcher = null;
+        return;
+      }
+      if (await photoshopRunning()) return;
+      console.log('[TTPQ] Photoshop đã tắt, đang cài plugin ' + state.version + '…');
+      await writePluginState({ state: 'installing', version: state.version });
+      const result = await installCcx(ccxCopy, state.version);
+      await writePluginState({ state: result.pluginInstalled ? 'installed' : 'failed', version: state.version, manualCcx: result.manualCcx, error: result.problem });
+      console.log('[TTPQ] ' + (result.pluginInstalled ? 'Đã cài plugin ' + state.version + '. Mở lại Photoshop.' : 'Chưa cài được plugin; file .ccx ở ' + result.manualCcx));
+    } catch (error) {
+      console.error(error);
+    } finally {
+      if (watcher) watcher.busy = false;
+    }
+  }, 4000);
+  watcher.unref?.();
+}
+
+// Panel "Cài lại plugin": install the plugin that matches this Connector.
+export async function pluginInstall(signal) {
+  const version = await productVersion();
+  if (!await installInfo() || !await exists(ccxCopy)) {
+    throw new Error('Connector này không có sẵn file plugin. Tải bộ cài mới nhất và chạy lại.');
+  }
+  return { version, ...await installPluginWhenClosed(version, signal) };
+}
+
+export async function pluginState() {
+  const state = await readPluginState();
+  if (state?.state === 'waiting') startPluginWatcher();
+  return state;
 }
 
 async function payloadFiles(directory) {
@@ -229,8 +365,8 @@ export async function appUpdate(directory, signal) {
     await backupCurrent();
     for (const name of await payloadFiles(payload)) await copyFile(join(payload, name), join(appDir, name));
     await copyFile(ccx, ccxCopy);
-    const plugin = await installCcx(ccxCopy, latest.version, signal);
-    console.log('[TTPQ] Đã cập nhật ' + current + ' → ' + latest.version + (plugin.pluginInstalled ? '' : ' (plugin cần cài tay)') + '.');
+    const plugin = await installPluginWhenClosed(latest.version, signal);
+    console.log('[TTPQ] Đã cập nhật ' + current + ' → ' + latest.version + '.');
     await writeMarker(directory, 'restarting');
     return { ok: true, version: latest.version, previous: current, ...plugin, restart: true };
   } finally {
@@ -258,7 +394,7 @@ export async function appRollback(directory, signal) {
   } finally {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
   }
-  const plugin = await exists(ccxCopy) ? await installCcx(ccxCopy, previous, signal) : { pluginInstalled: false, manualCcx: null };
+  const plugin = await installPluginWhenClosed(previous, signal);
   console.log('[TTPQ] Quay lại ' + current + ' → ' + previous + '.');
   await writeMarker(directory, 'restarting');
   return { ok: true, version: previous, previous: current, ...plugin, restart: true };
@@ -275,6 +411,7 @@ export async function diagnostics() {
     node: process.versions.node,
     os: process.platform + ' ' + osRelease() + ' ' + process.arch,
     installed: Boolean(await installInfo()),
+    plugin: await readPluginState(),
     log: lines.join('\n'),
   };
 }

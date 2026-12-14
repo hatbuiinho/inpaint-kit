@@ -21,6 +21,21 @@ if ($upia) {
     if ($result.ExitCode -eq 0) { Write-Host 'Removed the plugin from Photoshop.' }
     else { Write-Host 'Could not remove the plugin automatically. Use Creative Cloud > Plugins > Manage plugins.' }
 }
+$common = if ($env:CommonProgramW6432) { $env:CommonProgramW6432 } else { $env:CommonProgramFiles }
+$pluginRoot = Join-Path $common 'Adobe\UXP\Plugins\External'
+$pluginScript = Join-Path $install 'install-plugin.ps1'
+if ((Get-ChildItem -LiteralPath $pluginRoot -Directory -Filter 'com.inpaintkit.chatgpt_*' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $pluginScript)) {
+    while (Get-Process -Name Photoshop -ErrorAction SilentlyContinue) {
+        Read-Host 'Quit Photoshop completely, then press Enter' | Out-Null
+    }
+    Write-Host 'Windows will ask for Administrator permission to remove the panel from Photoshop.'
+    try {
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $pluginScript + '" -Remove')
+        Write-Host 'Removed the panel from Photoshop.'
+    } catch {
+        Write-Host "Could not remove the panel. Delete the com.inpaintkit.chatgpt_* folders in $pluginRoot as Administrator."
+    }
+}
 Remove-Item -LiteralPath $install -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'Removed Connector and its private Node.js.'
 $answer = Read-Host "Also delete the connection folder ($connection)? [y/N]"

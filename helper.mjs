@@ -7,7 +7,7 @@ import {
   appDir, codexExecArgs, codexPackage, installInfo, isVersion, nodeSatisfies, npmCli, productVersion, readCodexConfig,
   root, verifiedCodexVersion, writeCodexConfig,
 } from './connector-config.mjs';
-import { appInfo, appRollback, appUpdate, diagnostics } from './updater.mjs';
+import { appInfo, appRollback, appUpdate, diagnostics, pluginInstall, pluginState } from './updater.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -85,6 +85,7 @@ async function handle(directory, signal) {
     if (payload?.type === 'app-update') { reply = await appUpdate(directory, signal); break job; }
     if (payload?.type === 'app-rollback') { reply = await appRollback(directory, signal); break job; }
     if (payload?.type === 'diagnostics') { reply = await diagnostics(); break job; }
+    if (payload?.type === 'plugin-install') { reply = await pluginInstall(signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
         (payload.source !== undefined && typeof payload.source !== 'string'))) {
@@ -224,6 +225,8 @@ async function statusReply(request, account) {
     codexVersion: runningCodexVersion,
     connectorVersion: await productVersion(),
     installed: Boolean(await installInfo()),
+    pluginInstall: await pluginState(),
+    pluginTools: true,
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
     imageGuidance: true,
@@ -415,6 +418,8 @@ async function scan() {
 }
 
 await heartbeat();
+// Resume a plugin install that was waiting for Photoshop to quit before this restart.
+await pluginState().catch(console.error);
 let heartbeatTask = Promise.resolve();
 const heartbeatTimer = setInterval(() => {
   heartbeatTask = heartbeatTask.then(heartbeat).catch(console.error);

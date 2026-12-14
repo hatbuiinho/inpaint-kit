@@ -1327,6 +1327,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools),
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
@@ -1347,8 +1348,8 @@ async function checkConnection(session) {
   }
   if (reply.auth === 'chatgpt') {
     if (pluginBehind()) {
-      return { text: 'Plugin ' + pluginVersion() + ' chưa lên ' + account.connectorVersion + '. Khởi động lại Photoshop hoặc cài lại plugin.',
-        action: { label: 'Cài lại plugin', onClick: reinstallPlugin } };
+      return account.pluginInstall?.state === 'waiting' ? pluginNote()
+        : { text: pluginNote(), action: { label: 'Cài lại plugin', onClick: reinstallPlugin } };
     }
     return connectorOutdated()
       ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
@@ -1849,7 +1850,49 @@ function pluginBehind() {
     versionBelow(plugin, account.connectorVersion);
 }
 
+// Windows installs the plugin with Administrator rights (Creative Cloud cannot on some
+// machines), so its prompt has to be accepted; a .ccx double-click hits the same Adobe error.
+function onWindows() {
+  try { return require('os').platform() === 'win32'; } catch { return false; }
+}
+
+function afterQuit(version) {
+  return 'Tắt hẳn Photoshop: Connector sẽ tự cài plugin ' + version +
+    (onWindows() ? ' (Windows hỏi quyền Administrator: chọn Yes)' : '') + ', rồi mở lại Photoshop.';
+}
+
+function manualPluginHint(path) {
+  return onWindows()
+    ? 'Bấm Cài lại plugin và chọn Yes khi Windows hỏi quyền, hoặc chạy lại Setup TTPQ AI Studio.'
+    : 'Tắt Photoshop rồi nhấp đúp ' + (path || 'file plugin.ccx trong thư mục Connector') + '.';
+}
+
+function pluginNote() {
+  const state = account?.pluginInstall;
+  const target = account.connectorVersion;
+  if (state?.state === 'waiting' && state.version === target) {
+    return 'Plugin đang chạy ' + pluginVersion() + '. ' + afterQuit(target);
+  }
+  if (state?.state === 'failed' && state.version === target) {
+    return 'Chưa cài được plugin ' + target + (state.error ? ' (' + state.error + ')' : '') + '. ' + manualPluginHint(state.manualCcx);
+  }
+  return 'Plugin đang chạy ' + pluginVersion() + ' nhưng Connector đã lên ' + target +
+    '. Bấm Cài lại plugin rồi tắt hẳn Photoshop và mở lại.';
+}
+
 async function reinstallPlugin() {
+  if (busy) return;
+  if (account?.pluginTools) {
+    await run(async () => {
+      const session = await findSession();
+      const reply = await call({ type: 'plugin-install' }, session);
+      await checkConnection(session).catch(() => {});
+      if (reply.pluginPending) return afterQuit(reply.version);
+      if (reply.pluginInstalled) return '✓ Đã cài plugin ' + reply.version + '. Khởi động lại Photoshop.';
+      return 'Chưa cài được plugin' + (reply.problem ? ' (' + reply.problem + ')' : '') + '. ' + manualPluginHint(reply.manualCcx);
+    });
+    return;
+  }
   const info = await readConnectorInfo();
   if (!info?.appDir) {
     showStatus('Không tìm thấy thư mục Connector. Tải bộ cài mới nhất và chạy lại.');
@@ -1885,9 +1928,7 @@ function renderVersion() {
       el('span', { class: 'kv-value' }, info.latest, state)));
   }
   if (behind) {
-    card.appendChild(el('span', { class: 'card-note warn' },
-      'Plugin đang chạy ' + pluginVersion() + ' nhưng Connector đã lên ' + account.connectorVersion +
-      '. Khởi động lại Photoshop. Nếu vẫn thấy bản cũ, bấm Cài lại plugin rồi khởi động lại Photoshop.'));
+    card.appendChild(el('span', { class: 'card-note warn' }, pluginNote()));
   }
   if (connectorOutdated()) {
     card.appendChild(el('span', { class: 'card-note warn' },
@@ -1903,7 +1944,9 @@ function renderVersion() {
   }
   if (info?.newer && info.blocker) card.appendChild(el('span', { class: 'card-note warn' }, info.blocker));
   const actions = el('div', { class: 'card-actions' });
-  if (behind) actions.appendChild(cardButton('Cài lại plugin', reinstallPlugin, { cta: true, disabled: busy }));
+  if (behind && account?.pluginInstall?.state !== 'waiting') {
+    actions.appendChild(cardButton('Cài lại plugin', reinstallPlugin, { cta: true, disabled: busy }));
+  }
   const canUpdate = connectorState === 'ready' && account?.connectorVersion;
   if (info?.newer && !info.blocker && canUpdate) {
     actions.appendChild(cardButton('Cập nhật lên ' + info.latest, () => updateApp('update'), { cta: true, disabled: busy }));
@@ -1959,6 +2002,15 @@ async function updateApp(kind) {
         appUpdateInfo = await call({ type: 'app-info' }, next);
       }
       const done = (kind === 'rollback' ? '✓ Đã quay lại bản ' : '✓ Đã cập nhật lên ') + reply.version + '. ';
+      if (reply.pluginPending) {
+        return done + afterQuit(reply.version);
+      }
+      if (!reply.pluginInstalled && reply.manualCcx && onWindows()) {
+        return {
+          text: done + 'Chưa cài được plugin' + (reply.problem ? ' (' + reply.problem + ')' : '') + '. ' + manualPluginHint(),
+          action: { label: 'Cài lại plugin', onClick: () => reinstallPlugin() },
+        };
+      }
       if (!reply.pluginInstalled && reply.manualCcx) {
         const path = reply.manualCcx;
         return {
@@ -2005,6 +2057,7 @@ async function copyDiagnostics() {
     ];
     if (connector?.error) lines.push('Lỗi đọc Connector: ' + connector.error);
     else if (connector) {
+      if (connector.plugin) lines.push('Cài plugin: ' + JSON.stringify(connector.plugin));
       lines.push('Codex: ' + connector.codex + ' · Node: ' + connector.node + ' · OS (Connector): ' + connector.os +
         ' · Cài bằng bộ cài: ' + (connector.installed ? 'có' : 'không'));
       lines.push('', '--- connector.log (60 dòng cuối) ---', connector.log || '(trống)');

@@ -169,7 +169,7 @@ async function buildCcx() {
 }
 
 async function payloadEntries(version, extra = []) {
-  const entries = await Promise.all([...connectorFiles, ...extra].map(name => entry(join(repo, name), 'payload/' + name)));
+  const entries = await Promise.all([...connectorFiles, ...extra].map(name => entry(join(repo, name), 'payload/' + name.split('/').pop())));
   entries.push({ name: 'payload/version.json', data: Buffer.from(JSON.stringify({ version }, null, 2) + '\n'), modified: new Date() });
   const byName = new Map(entries.map(item => [item.name, item.data.toString('utf8')]));
   checkReferences(entries.map(item => item.name), name => byName.get(name));
@@ -180,12 +180,12 @@ async function buildInstaller(kind, ccx, version) {
   const folder = join(repo, kind);
   const entries = [];
   for (const name of (await readdir(folder)).sort()) {
-    if (skipped.test(name)) continue;
+    if (skipped.test(name) || name === 'install-plugin.ps1') continue; // goes in payload/
     entries.push(await entry(join(folder, name), name));
   }
   if (!entries.some(item => item.name === 'README.txt')) fail(kind + '/README.txt bị thiếu.');
   entries.push({ name: ccxName, data: ccx, modified: new Date() });
-  entries.push(...await payloadEntries(version, kind === 'windows' ? ['TTPQ Connector Windows.vbs'] : []));
+  entries.push(...await payloadEntries(version, kind === 'windows' ? ['TTPQ Connector Windows.vbs', 'windows/install-plugin.ps1'] : []));
   const data = zip(entries);
   const name = kind === 'windows' ? windowsZipName : macosZipName;
   const output = join(distDir, name);

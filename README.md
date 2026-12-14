@@ -37,12 +37,14 @@ layer trong Photoshop.
 
 ## Bộ cài Windows
 
-Trên Windows đã có **Adobe Creative Cloud Desktop và Photoshop 25+**, giải
+Trên Windows đã có **Photoshop 25+** và quyền Administrator, giải
 nén `TTPQ-AI-Studio-Windows.zip` rồi nhấp đúp **Setup TTPQ AI Studio.cmd**.
-Bộ cài tải Node/npm riêng cho ứng dụng, chuẩn bị Codex, cài panel CCX qua
-Adobe và chạy Connector. Không cần cài Node toàn hệ thống hay dùng UXP
-Developer Tool. Kết nối Internet cần cho lần cài. Nếu Adobe hiện hộp thoại,
-xác nhận cài đặt. Mở panel Photoshop: panel tự tìm Connector, rồi đăng nhập
+Bộ cài tải Node/npm riêng cho ứng dụng, chuẩn bị Codex, giải nén panel vào
+`%CommonProgramFiles%\Adobe\UXP\Plugins\External` (qua `install-plugin.ps1`,
+không dùng Creative Cloud vì nó báo "Compatible app required" trên một số máy)
+và chạy Connector. Không cần cài Node toàn hệ thống hay dùng UXP
+Developer Tool. Kết nối Internet cần cho lần cài. Bộ cài nhắc tắt Photoshop
+và Windows hỏi quyền Administrator: chọn Yes. Mở panel Photoshop: panel tự tìm Connector, rồi đăng nhập
 ChatGPT trong **Cài đặt** (xem mục *Đăng nhập và Connector* bên dưới).
 Shortcut **TTPQ Connector** trên Desktop dùng để mở lại Connector; panel
 cũng có nút **Mở Connector** khi Connector chưa chạy.

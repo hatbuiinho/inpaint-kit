@@ -5,9 +5,6 @@ try {
     $upia = @($env:CommonProgramW6432, $env:CommonProgramFiles, ${env:CommonProgramFiles(x86)}) |
         Where-Object { $_ } | ForEach-Object { Join-Path $_ $adobePath } |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (!$upia) {
-        throw 'Install Adobe Creative Cloud Desktop and Photoshop 25+ before running setup.'
-    }
     $package = Join-Path $PSScriptRoot 'TTPQ AI Studio.ccx'
     $payload = Join-Path $PSScriptRoot 'payload'
     if (!(Test-Path -LiteralPath $package) -or !(Test-Path -LiteralPath $payload)) {
@@ -65,9 +62,31 @@ try {
     & $node $npm exec --yes "--package=@openai/codex@$codexVersion" -- node (Join-Path $install 'probe.mjs') status
     if ($LASTEXITCODE -ne 0) { throw 'Codex setup failed.' }
 
-    Write-Host 'Installing the Photoshop panel. Confirm the Adobe dialog if shown.'
-    $adobe = Start-Process -FilePath $upia -ArgumentList ('/install "' + $package + '"') -PassThru -Wait
-    if ($adobe.ExitCode -ne 0) { throw "Adobe could not install the panel (UPIA code $($adobe.ExitCode))." }
+    # The panel is unpacked straight into Photoshop's plugin folder rather than installed
+    # through Creative Cloud, which refuses with "Compatible app required" on some machines.
+    Write-Host 'Installing the Photoshop panel...'
+    while (Get-Process -Name Photoshop -ErrorAction SilentlyContinue) {
+        Read-Host 'Quit Photoshop completely, then press Enter' | Out-Null
+    }
+    $listed = if ($upia) { try { & $upia /list all 2>&1 | Out-String } catch { '' } } else { '' }
+    if ($listed -match 'TTPQ AI Studio') {
+        Write-Host 'Removing the copy installed through Creative Cloud...'
+        Start-Process -FilePath $upia -ArgumentList '/remove "TTPQ AI Studio"' -Wait -WindowStyle Hidden
+    }
+    $resultFile = Join-Path $env:TEMP ('TTPQ-plugin-' + [guid]::NewGuid().ToString('N') + '.json')
+    $pluginArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $install 'install-plugin.ps1') +
+        '" -Package "' + (Join-Path $install 'plugin.ccx') + '" -UserAppData "' + $env:APPDATA + '" -Result "' + $resultFile + '"'
+    Write-Host 'Windows will ask for Administrator permission to add the panel to Photoshop.'
+    try {
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList $pluginArgs
+    } catch {
+        throw 'The panel was not installed: Administrator permission was declined. Run Setup again and choose Yes.'
+    }
+    $pluginResult = if (Test-Path -LiteralPath $resultFile) { Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json } else { $null }
+    Remove-Item -LiteralPath $resultFile -ErrorAction SilentlyContinue
+    if (!$pluginResult) { throw 'The panel installer did not report a result.' }
+    if (!$pluginResult.ok) { throw ('The panel was not installed: ' + $pluginResult.error) }
+    Write-Host ('Panel ' + $pluginResult.version + ' installed in ' + $pluginResult.path)
 
     & $node $launcher --stop
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop the previous Connector session.' }

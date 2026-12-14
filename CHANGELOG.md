@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.6.4
+- Sửa lỗi plugin không lên bản mới sau khi cập nhật: Connector chờ Photoshop tắt hẳn mới cài plugin, rồi kiểm tra lại phiên bản Adobe báo. Khi cập nhật, panel nhắc tắt Photoshop.
+- Nút Cài lại plugin dùng cùng cách đó.
+- Windows: plugin được cài thẳng vào thư mục plugin của Photoshop (cần quyền Administrator) thay vì qua Creative Cloud, sửa lỗi "Compatible app required" khi Creative Cloud không nhận ra Photoshop.
+
 ## 0.6.3
 - Panel báo khi plugin đang chạy cũ hơn Connector (chưa khởi động lại Photoshop hoặc trình cài của Adobe lỗi), kèm nút Cài lại plugin.
 
