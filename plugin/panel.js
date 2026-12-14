@@ -74,7 +74,7 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'copy-image': 90_000 };
 
 async function call(payload, session, hooks) {
   const target = session ?? await findSession();
@@ -103,6 +103,14 @@ async function call(payload, session, hooks) {
         names.push(name);
       }
       payload.references = names;
+    }
+    if (payload.files) {
+      // Binary attachments for the Connector (e.g. raw pixels for copy-image).
+      for (const [name, bytes] of Object.entries(payload.files)) {
+        const attachment = await job.createFile(name);
+        await attachment.write(bytes, { format: formats.binary });
+      }
+      payload = { ...payload, files: undefined };
     }
     const request = await job.createFile('request.json');
     await request.write(JSON.stringify(payload));
@@ -589,7 +597,7 @@ async function run(action) {
   busy = true;
   const buttons = ['connect', 'edit', 'generate', 'submit', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
     'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
-    'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'history-clear', 'preset'].map(byId)
+    'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset'].map(byId)
     .concat(variantButtons, quickButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
@@ -1044,6 +1052,90 @@ async function recolorActiveLayer() {
   }, { commandName: 'InpaintKit: Hòa màu lại' });
 }
 
+// "Chép ảnh": the visible composite of the selection (outside it transparent) or of the whole
+// canvas. UXP cannot put images on the clipboard, so the Connector encodes and copies a PNG.
+const maxCopySide = 4096;
+
+async function readCopyPixels() {
+  return core.executeAsModal(async () => {
+    if (!app.documents.length) throw new Error('Mở ảnh trong Photoshop trước khi chép.');
+    const doc = app.activeDocument;
+    let selected = null;
+    try { selected = doc.selection.bounds; } catch { /* no selection */ }
+    const region = selected ? {
+      left: Math.max(0, Math.floor(selected.left)), top: Math.max(0, Math.floor(selected.top)),
+      right: Math.min(doc.width, Math.ceil(selected.right)), bottom: Math.min(doc.height, Math.ceil(selected.bottom)),
+    } : { left: 0, top: 0, right: doc.width, bottom: doc.height };
+    const regionWidth = region.right - region.left;
+    const regionHeight = region.bottom - region.top;
+    if (regionWidth < 1 || regionHeight < 1) throw new Error('Vùng chọn nằm ngoài canvas.');
+    const scale = Math.min(1, maxCopySide / Math.max(regionWidth, regionHeight));
+    const pixels = await imaging.getPixels({
+      documentID: doc.id, sourceBounds: region,
+      ...(scale < 1 ? { targetSize: regionWidth >= regionHeight
+        ? { width: Math.round(regionWidth * scale) } : { height: Math.round(regionHeight * scale) } } : {}),
+      colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
+    });
+    let mask;
+    try {
+      const { width, height, components } = pixels.imageData;
+      const source = new Uint8Array(await pixels.imageData.getData({ chunky: true }));
+      const level = 2 ** (pixels.level ?? 0);
+      const got = pixels.sourceBounds;
+      const span = { left: got.left * level, top: got.top * level, right: got.right * level, bottom: got.bottom * level };
+      let selection = null;
+      if (selected) {
+        mask = await imaging.getSelection({ documentID: doc.id });
+        selection = { data: new Uint8Array(await mask.imageData.getData()), bounds: mask.sourceBounds,
+          width: mask.imageData.width, height: mask.imageData.height };
+      }
+      // Selection coverage under each output pixel (doc pixels sampled at its centre).
+      const coverageAt = (x, y) => {
+        if (!selection) return 255;
+        const px = Math.floor(span.left + (x + 0.5) * (span.right - span.left) / width) - selection.bounds.left;
+        const py = Math.floor(span.top + (y + 0.5) * (span.bottom - span.top) / height) - selection.bounds.top;
+        return px < 0 || py < 0 || px >= selection.width || py >= selection.height ? 0 : selection.data[py * selection.width + px];
+      };
+      let partial = components === 4;
+      if (!partial && selection) {
+        for (let y = 0; y < height && !partial; y++) {
+          for (let x = 0; x < width && !partial; x++) partial = coverageAt(x, y) < 255;
+        }
+      }
+      const out = new Uint8Array(width * height * (partial ? 4 : 3));
+      for (let y = 0, index = 0; y < height; y++) {
+        for (let x = 0; x < width; x++, index++) {
+          const from = index * components;
+          if (!partial) {
+            out[index * 3] = source[from]; out[index * 3 + 1] = source[from + 1]; out[index * 3 + 2] = source[from + 2];
+            continue;
+          }
+          const alpha = components === 4 ? source[from + 3] : 255;
+          out[index * 4] = source[from]; out[index * 4 + 1] = source[from + 1]; out[index * 4 + 2] = source[from + 2];
+          out[index * 4 + 3] = Math.round(alpha * coverageAt(x, y) / 255);
+        }
+      }
+      return { pixels: out, width, height, components: partial ? 4 : 3, selected: Boolean(selected), scaled: scale < 1 };
+    } finally {
+      pixels.imageData.dispose();
+      mask?.imageData.dispose();
+    }
+  }, { commandName: 'TTPQ AI Studio: Chép ảnh' });
+}
+
+async function copyImageToClipboard() {
+  const session = await findSession();
+  if (!account?.clipboard) await checkConnection(session).catch(() => {});
+  if (!account?.clipboard) throw new Error('Connector chưa hỗ trợ Chép ảnh. Cập nhật trong Cài đặt → Phiên bản.');
+  const capture = await readCopyPixels();
+  await call({
+    type: 'copy-image', width: capture.width, height: capture.height, components: capture.components,
+    files: { 'pixels.raw': capture.pixels.buffer },
+  }, session);
+  return '✓ Đã chép ' + (capture.selected ? 'vùng chọn' : 'cả canvas') + ' (' + capture.width + '×' + capture.height + ' px' +
+    (capture.scaled ? ', thu nhỏ còn tối đa ' + maxCopySide + ' px' : '') + ') vào clipboard.';
+}
+
 async function restoreSelection() {
   return core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở tài liệu trước.');
@@ -1327,7 +1419,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
-    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools),
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard),
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
@@ -2126,6 +2218,7 @@ for (const [id, key, labelId, format] of [
 }
 byId('recolor').addEventListener('click', () => run(recolorActiveLayer));
 byId('restore-selection').addEventListener('click', () => run(restoreSelection));
+byId('copy-image').addEventListener('click', () => run(copyImageToClipboard));
 byId('history-clear').addEventListener('click', () => {
   if (busy) return;
   localStorage.removeItem(historyKey);

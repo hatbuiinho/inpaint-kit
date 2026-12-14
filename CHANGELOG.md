@@ -1,5 +1,8 @@
 # Thay đổi
 
+## 0.6.6
+- Nút "Chép ảnh" trong thẻ tài liệu: chép ảnh đang hiện (gộp các layer đang bật) vào clipboard dưới dạng PNG, chỉ vùng chọn nếu có (ngoài vùng chọn trong suốt), không thì cả canvas. Ảnh lớn hơn 4096 px được thu nhỏ. Cần Connector 0.6.6.
+
 ## 0.6.5
 - Sửa lỗi "Sửa vùng chọn" thỉnh thoảng ghép nhầm một vùng khác (ảnh như bị dời lên/xuống): khi model trả ảnh bị dời khung hoặc zoom nhiều, "Căn lệch ảnh trả về" giờ tìm được độ lệch tới khoảng 35% khung và zoom 80–125% (trước chỉ vài chục pixel).
 - Báo khi nền quanh vùng chọn vẫn khác nhiều sau khi căn, để chạy lại.
