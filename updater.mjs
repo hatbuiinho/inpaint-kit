@@ -4,7 +4,8 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osRelease, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+import { inflateRawSync } from 'node:zlib';
 import {
   appDir, installInfo, isVersion, logPath, nodeSatisfies, productVersion, readCodexConfig, releaseRepo, root,
 } from './connector-config.mjs';
@@ -118,6 +119,36 @@ function run(command, args, signal, timeoutMs = 120_000) {
   });
 }
 
+// Extract a ZIP (stored or deflated entries) without relying on tar/unzip being present.
+async function unzip(bytes, destination) {
+  let end = bytes.length - 22;
+  while (end >= 0 && bytes.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('Gói tải về không phải file ZIP hợp lệ.');
+  const count = bytes.readUInt16LE(end + 10);
+  let offset = bytes.readUInt32LE(end + 16);
+  const base = resolve(destination) + sep;
+  for (let index = 0; index < count; index++) {
+    if (bytes.readUInt32LE(offset) !== 0x02014b50) throw new Error('ZIP hỏng.');
+    const method = bytes.readUInt16LE(offset + 10);
+    const compressed = bytes.readUInt32LE(offset + 20);
+    const nameLength = bytes.readUInt16LE(offset + 28);
+    const extra = bytes.readUInt16LE(offset + 30);
+    const comment = bytes.readUInt16LE(offset + 32);
+    const local = bytes.readUInt32LE(offset + 42);
+    const name = bytes.toString('utf8', offset + 46, offset + 46 + nameLength);
+    offset += 46 + nameLength + extra + comment;
+    const target = resolve(destination, name);
+    if (!target.startsWith(base)) throw new Error('ZIP chứa đường dẫn không hợp lệ.');
+    if (name.endsWith('/')) continue;
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    const raw = bytes.subarray(start, start + compressed);
+    const data = method === 0 ? raw : method === 8 ? inflateRawSync(raw) : null;
+    if (!data) throw new Error('ZIP dùng kiểu nén chưa hỗ trợ.');
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, data);
+  }
+}
+
 async function upiaPath() {
   if (process.platform === 'darwin') {
     const path = '/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent';
@@ -187,12 +218,8 @@ export async function appUpdate(directory, signal) {
   const work = await mkdtemp(join(tmpdir(), 'ttpq-update-'));
   try {
     await writeMarker(directory, 'installing');
-    const zipPath = join(work, asset.name);
-    await writeFile(zipPath, bytes);
     const extracted = join(work, 'x');
-    await mkdir(extracted);
-    // bsdtar reads ZIP on macOS and on Windows 10+.
-    await run(process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar', ['-xf', zipPath, '-C', extracted], signal);
+    await unzip(bytes, extracted);
     const payload = join(extracted, 'payload');
     const shipped = JSON.parse(await readFile(join(payload, 'version.json'), 'utf8')).version;
     if (shipped !== latest.version) throw new Error('Gói tải về ghi phiên bản ' + shipped + ', không khớp ' + latest.version + '.');

@@ -6,6 +6,14 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const appDir = dirname(fileURLToPath(import.meta.url));
+// Child processes (npm exec, Codex) must find this same Node as plain `node`.
+{
+  const key = Object.keys(process.env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
+  const nodeDir = dirname(process.execPath);
+  if ((process.env[key] ?? '').split(delimiter)[0] !== nodeDir) {
+    process.env[key] = nodeDir + (process.env[key] ? delimiter + process.env[key] : '');
+  }
+}
 export const root = resolve(process.env.TTPQ_CONNECTION_DIR || join(homedir(), 'TTPQ AI Studio Connection'));
 export const logPath = join(root, 'connector.log');
 // The Codex CLI version this plugin release was tested with.
@@ -83,8 +91,13 @@ export async function npmCli() {
 }
 
 // Arguments that run `command` with the chosen Codex CLI on PATH.
+// npm exec runs the command through a shell and quotes the arguments but not the program, so
+// a Node path with spaces ("Application Support", "TTPQ AI Studio") would break. Run plain
+// `node` instead, with this Node's folder first on PATH (see the top of this file).
 export function codexExecArgs(npm, version, command) {
-  return [npm, 'exec', '--yes', '--package=' + codexPackage + '@' + version, '--', ...command];
+  const [program, ...rest] = command;
+  return [npm, 'exec', '--yes', '--package=' + codexPackage + '@' + version, '--',
+    program === process.execPath ? 'node' : program, ...rest];
 }
 
 // Minimal check of an npm "engines.node" range against the running Node.

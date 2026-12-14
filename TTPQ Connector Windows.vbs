@@ -41,8 +41,7 @@ If code = 0 Then
   End If
   If quiet Then WScript.Quit
   MsgBox "Connector is running in the background." & vbCrLf & vbCrLf & _
-    "In Photoshop, choose this folder only on first setup:" & vbCrLf & detail, _
-    vbInformation, "TTPQ Connector"
+    "In Photoshop: Plugins > TTPQ AI Studio.", vbInformation, "TTPQ Connector"
 Else
   MsgBox "Connector did not start. Make sure Node.js 22+ and npm are installed." & _
     vbCrLf & detail, vbExclamation, "TTPQ Connector"

@@ -74,7 +74,7 @@ cp -f "$PACKAGE" "$INSTALL/plugin.ccx"
 # 3. Codex CLI (downloaded once into the npm cache).
 CODEX_VERSION="$("$NODE" "$LAUNCHER" --codex-version | tail -1)"
 say "Chuẩn bị Codex $CODEX_VERSION (lần đầu có thể mất vài phút)…"
-"$NODE" "$NPM" exec --yes "--package=@openai/codex@$CODEX_VERSION" -- "$NODE" "$INSTALL/probe.mjs" status >> "$LOG" 2>&1 \
+"$NODE" "$NPM" exec --yes "--package=@openai/codex@$CODEX_VERSION" -- node "$INSTALL/probe.mjs" status >> "$LOG" 2>&1 \
   || fail 'Không chuẩn bị được Codex. Xem nhật ký để biết chi tiết.'
 
 # 4. "TTPQ Connector" app in ~/Applications.

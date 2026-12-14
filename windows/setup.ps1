@@ -62,7 +62,7 @@ try {
     $codexVersion = (& $node $launcher --codex-version | Select-Object -Last 1).Trim()
     if ($LASTEXITCODE -ne 0 -or $codexVersion -notmatch '^\d+\.\d+\.\d+') { throw 'Could not read the Codex version.' }
     Write-Host "Preparing Codex $codexVersion..."
-    & $node $npm exec --yes "--package=@openai/codex@$codexVersion" -- $node (Join-Path $install 'probe.mjs') status
+    & $node $npm exec --yes "--package=@openai/codex@$codexVersion" -- node (Join-Path $install 'probe.mjs') status
     if ($LASTEXITCODE -ne 0) { throw 'Codex setup failed.' }
 
     Write-Host 'Installing the Photoshop panel. Confirm the Adobe dialog if shown.'

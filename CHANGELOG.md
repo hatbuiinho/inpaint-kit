@@ -1,5 +1,9 @@
 # Thay đổi
 
+## 0.6.1
+- Sửa lỗi bộ cài macOS và Windows dừng ở bước "Chuẩn bị Codex" khi thư mục cài có dấu cách; Connector trên Windows cũng không khởi động được vì lỗi này.
+- Cập nhật trong panel tự giải nén bằng Node, không cần tar.exe của Windows.
+
 ## 0.6.0
 - Bộ cài macOS (Node riêng, ứng dụng TTPQ Connector, tự chạy khi đăng nhập) và bộ gỡ cài cho cả hai hệ điều hành.
 - Cập nhật plugin và Connector ngay trong panel từ GitHub Releases, có quay lại bản trước.
