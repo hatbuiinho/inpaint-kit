@@ -1,5 +1,8 @@
 # Thay đổi
 
+## 0.6.2
+- Sửa lỗi trên Windows: "Sửa vùng chọn" tạo xong ảnh nhưng không chèn được layer (Incorrect type for typedarray).
+
 ## 0.6.1
 - Sửa lỗi bộ cài macOS và Windows dừng ở bước "Chuẩn bị Codex" khi thư mục cài có dấu cách; Connector trên Windows cũng không khởi động được vì lỗi này.
 - Cập nhật trong panel tự giải nén bằng Node, không cần tar.exe của Windows.

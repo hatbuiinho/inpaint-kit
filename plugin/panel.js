@@ -202,7 +202,7 @@ async function encodeSquareCrop(imageData) {
       for (let row = 0; row < height; row++) {
         bytes.set(source.subarray(row * stride, (row + 1) * stride), ((top + row) * side + left) * components);
       }
-      padded = await imaging.createImageDataFromBuffer(bytes, {
+      padded = await createImageData(bytes, {
         width: side, height: side, components, chunky: true, colorSpace: 'RGB', colorProfile: profile,
       });
     }
@@ -233,7 +233,7 @@ async function encodeSelectionGuide(selection) {
       bytes[pixel] = 255; bytes[pixel + 1] = 255; bytes[pixel + 2] = 255;
     }
   }
-  const imageData = await imaging.createImageDataFromBuffer(bytes, {
+  const imageData = await createImageData(bytes, {
     width: square.side, height: square.side, components: 3, chunky: true,
     colorSpace: 'RGB', colorProfile: profile,
   });
@@ -383,6 +383,14 @@ function maskForCrop({ crop, mask, maskBounds, maskWidth, maskHeight }) {
   return placeMask(crop, { data: mask, bounds: maskBounds, width: maskWidth, height: maskHeight }, 0);
 }
 
+// Photoshop on Windows accepts only Uint8Array, Uint16Array or Float32Array here (macOS also
+// takes Uint8ClampedArray), so view any other byte array as a Uint8Array without copying.
+function createImageData(pixels, options) {
+  const data = pixels instanceof Uint8Array || pixels instanceof Uint16Array || pixels instanceof Float32Array
+    ? pixels : new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+  return imaging.createImageDataFromBuffer(data, options);
+}
+
 async function harmonizeResult(imageData, coverage, original, options) {
   const { width, height, components } = imageData;
   const pixels = new Uint8Array(await imageData.getData({ chunky: true }));
@@ -396,7 +404,7 @@ async function harmonizeResult(imageData, coverage, original, options) {
     rendered: { data: pixels, components },
     original,
   });
-  const result = await imaging.createImageDataFromBuffer(rgba, {
+  const result = await createImageData(rgba, {
     width, height, components: 4, chunky: true, colorSpace: 'RGB', colorProfile: profile,
   });
   return { imageData: result, report };
@@ -534,7 +542,7 @@ async function importImage(bytes, selection, generation) {
           summary = colorMatch.describeReport(report);
           Object.assign(timings, report.timings);
           mark = Date.now();
-          mask = await imaging.createImageDataFromBuffer(coverage, {
+          mask = await createImageData(coverage, {
             width, height, components: 1,
             colorSpace: 'Grayscale', colorProfile: 'Gray Gamma 2.2',
           });
