@@ -1,5 +1,9 @@
 # Thay đổi
 
+## 0.6.5
+- Sửa lỗi "Sửa vùng chọn" thỉnh thoảng ghép nhầm một vùng khác (ảnh như bị dời lên/xuống): khi model trả ảnh bị dời khung hoặc zoom nhiều, "Căn lệch ảnh trả về" giờ tìm được độ lệch tới khoảng 35% khung và zoom 80–125% (trước chỉ vài chục pixel).
+- Báo khi nền quanh vùng chọn vẫn khác nhiều sau khi căn, để chạy lại.
+
 ## 0.6.4
 - Sửa lỗi plugin không lên bản mới sau khi cập nhật: Connector chờ Photoshop tắt hẳn mới cài plugin, rồi kiểm tra lại phiên bản Adobe báo. Khi cập nhật, panel nhắc tắt Photoshop.
 - Nút Cài lại plugin dùng cùng cách đó.

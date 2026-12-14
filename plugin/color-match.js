@@ -15,6 +15,9 @@ const minSamples = 400;
 // The model answers at ~1024 px, so measuring drift at this size loses nothing
 // and keeps every per-pixel pass at full resolution down to one.
 const analysisSide = 768;
+// Mean luma difference (0-255) around the selection above which the result is
+// treated as possibly re-framed and searched for a large shift or zoom.
+const reframedCost = 2;
 
 function clamp8(value) {
   return value <= 0 ? 0 : value >= 255 ? 255 : Math.round(value);
@@ -63,8 +66,11 @@ function bilinear(values, width, height, x, y) {
   return top * (1 - fy) + bottom * fy;
 }
 
-// Search a small zoom + shift that best maps the result onto the original,
-// first on a ~320 px luminance proxy, then at full resolution for the shift.
+// Search the zoom + shift that best maps the result onto the original, first
+// on a ~320 px luminance proxy, then at full resolution for the shift. Usually
+// the drift is a few pixels, but the model sometimes re-frames the crop (often
+// when it fills the padding bars), moving everything by a fifth of the image or
+// more, so a coarse wide search runs too and wins only if it fits better.
 function estimateAlignment(rendered, rc, original, oc, width, height, usable, usableCount) {
   const factor = Math.max(1, Math.ceil(Math.max(width, height) / 320));
   const lw = Math.ceil(width / factor);
@@ -99,41 +105,113 @@ function estimateAlignment(rendered, rc, original, oc, width, height, usable, us
   if (cells.length < 60) return null;
   const step = Math.max(1, Math.floor(cells.length / 2500));
   const picked = cells.filter((_, index) => index % step === 0);
-  let offset = 0;
-  for (const cell of picked) offset += lowOriginal[cell] - lowRendered[cell];
-  offset /= picked.length;
   const cx = (lw - 1) / 2;
   const cy = (lh - 1) / 2;
-  const cost = (scale, dx, dy) => {
+  // Brightness offset between result and original under a transform. It is
+  // measured where the transform puts the samples: at the wrong framing the
+  // average difference is meaningless and would bias the search.
+  const offsetAt = (scale, dx, dy) => {
     let total = 0;
+    let inside = 0;
     for (const cell of picked) {
       const x = cell % lw;
       const y = (cell - x) / lw;
-      const value = bilinear(lowRendered, lw, lh, cx + (x - cx) * scale + dx, cy + (y - cy) * scale + dy);
-      total += Math.abs(lowOriginal[cell] - value - offset);
+      const sx = cx + (x - cx) * scale + dx;
+      const sy = cy + (y - cy) * scale + dy;
+      if (sx < 0 || sy < 0 || sx > lw - 1 || sy > lh - 1) continue;
+      total += lowOriginal[cell] - bilinear(lowRendered, lw, lh, sx, sy);
+      inside++;
     }
-    return total / picked.length;
+    return inside ? total / inside : 0;
+  };
+  let offset = offsetAt(1, 0, 0);
+  // Mean difference over the samples that land inside the result; Infinity
+  // when too few do (a huge shift that would only compare clamped edges).
+  // Without a fixed offset (wide search), each candidate's own mean is removed.
+  const differences = new Float32Array(picked.length);
+  const cost = (scale, dx, dy, cells = picked, fixed = true) => {
+    let inside = 0;
+    let sum = 0;
+    for (const cell of cells) {
+      const x = cell % lw;
+      const y = (cell - x) / lw;
+      const sx = cx + (x - cx) * scale + dx;
+      const sy = cy + (y - cy) * scale + dy;
+      if (sx < 0 || sy < 0 || sx > lw - 1 || sy > lh - 1) continue;
+      const difference = lowOriginal[cell] - bilinear(lowRendered, lw, lh, sx, sy);
+      differences[inside++] = difference;
+      sum += difference;
+    }
+    if (inside < cells.length * 0.4) return Infinity;
+    const center = fixed ? offset : sum / inside;
+    let total = 0;
+    for (let index = 0; index < inside; index++) total += Math.abs(differences[index] - center);
+    return total / inside;
   };
   const identity = cost(1, 0, 0);
-  let best = { scale: 1, dx: 0, dy: 0, cost: identity };
-  // Coarse to fine: every shift at 100%, then every zoom around the best
-  // shift, then the shift again around the best zoom.
-  for (let dy = -radius; dy <= radius; dy++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      const value = cost(1, dx, dy);
-      if (value < best.cost) best = { scale: 1, dx, dy, cost: value };
+  // Coarse to fine around a start: every shift at its zoom, then every zoom
+  // around the best shift, then the shift again around the best zoom.
+  const search = start => {
+    let best = { ...start, cost: cost(start.scale, start.dx, start.dy) };
+    for (let dy = start.dy - radius; dy <= start.dy + radius; dy++) {
+      for (let dx = start.dx - radius; dx <= start.dx + radius; dx++) {
+        const value = cost(start.scale, dx, dy);
+        if (value < best.cost) best = { scale: start.scale, dx, dy, cost: value };
+      }
     }
-  }
-  for (let pass = 0; pass < 2; pass++) {
-    const center = best;
-    for (let scale = 0.97; scale <= 1.0301; scale += 0.0075) {
-      for (let dy = center.dy - 1; dy <= center.dy + 1; dy++) {
-        for (let dx = center.dx - 1; dx <= center.dx + 1; dx++) {
-          const value = cost(scale, dx, dy);
-          if (value < best.cost) best = { scale, dx, dy, cost: value };
+    for (let pass = 0; pass < 2; pass++) {
+      const center = best;
+      for (let scale = start.scale - 0.03; scale <= start.scale + 0.0301; scale += 0.0075) {
+        for (let dy = center.dy - 1; dy <= center.dy + 1; dy++) {
+          for (let dx = center.dx - 1; dx <= center.dx + 1; dx++) {
+            const value = cost(scale, dx, dy);
+            if (value < best.cost) best = { scale, dx, dy, cost: value };
+          }
         }
       }
     }
+    return best;
+  };
+  let best = search({ scale: 1, dx: 0, dy: 0 });
+  // Wide search: zoom 80-125 %, shift up to 35 % of each side, on a sparse grid
+  // and a few hundred samples, then the fine search around its answer. Only
+  // when the near fit is poor, and it must halve the error: on flat areas
+  // (sky, gradients) a shift is not measurable and must not be guessed.
+  if (best.cost > reframedCost) {
+  const few = picked.filter((_, index) => index % Math.max(1, Math.floor(picked.length / 500)) === 0);
+  const stepX = Math.max(1, Math.round(lw / 80));
+  const stepY = Math.max(1, Math.round(lh / 80));
+  const reachX = Math.round(lw * 0.35 / stepX) * stepX;
+  const reachY = Math.round(lh * 0.35 / stepY) * stepY;
+  let wide = null;
+  for (let scale = 0.8; scale <= 1.2501; scale += 0.025) {
+    for (let dy = -reachY; dy <= reachY; dy += stepY) {
+      for (let dx = -reachX; dx <= reachX; dx += stepX) {
+        const value = cost(scale, dx, dy, few, false);
+        if (!wide || value < wide.cost) wide = { scale, dx, dy, cost: value };
+      }
+    }
+  }
+  if (wide && Number.isFinite(wide.cost) &&
+      (Math.abs(wide.dx) > radius || Math.abs(wide.dy) > radius || Math.abs(wide.scale - 1) > 0.03)) {
+    // Zoom and shift trade off over a wide range, so search them jointly here.
+    let far = { ...wide };
+    for (let scale = wide.scale - 0.03; scale <= wide.scale + 0.0301; scale += 0.0075) {
+      for (let dy = wide.dy - radius; dy <= wide.dy + radius; dy++) {
+        for (let dx = wide.dx - radius; dx <= wide.dx + radius; dx++) {
+          const value = cost(scale, dx, dy, few, false);
+          if (value < far.cost) far = { scale, dx, dy, cost: value };
+        }
+      }
+    }
+    // Score both candidates with their own offset, then keep that offset for
+    // the full-resolution refinement below.
+    const nearOffset = offset;
+    offset = offsetAt(far.scale, far.dx, far.dy);
+    far = search(far);
+    if (far.cost < best.cost * 0.5) best = far;
+    else offset = nearOffset;
+  }
   }
   if (identity < 0.4 || best.cost > identity * 0.92) return null;
 
@@ -772,6 +850,9 @@ function describeReport(report) {
     parts.push('lệch nền ' + report.before.toFixed(1) + ' → ' + report.after.toFixed(1));
   }
   if (report.grain) parts.push('thêm grain ' + report.grain.toFixed(1));
+  if (report.after != null && report.after > 20) {
+    parts.push('nền quanh vùng chọn vẫn khác nhiều: ảnh trả về có thể đã bị vẽ lại hoặc dời khung, nên chạy lại');
+  }
   return parts.join(' · ');
 }
 
