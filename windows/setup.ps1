@@ -48,11 +48,22 @@ try {
     }
 
     $env:Path = "$runtime;$env:Path"
-    Get-ChildItem -LiteralPath $payload -File | Copy-Item -Destination $install -Force
     $launcher = Join-Path $install 'connector-launch.mjs'
-    Write-Host 'Preparing Codex and ChatGPT sign-in...'
-    & $node $npm exec --yes --package=@openai/codex@0.177.3 -- $node (Join-Path $install 'probe.mjs') login --open-browser
-    if ($LASTEXITCODE -ne 0) { throw 'Codex setup or ChatGPT sign-in failed.' }
+    if (Test-Path -LiteralPath $launcher) {
+        Write-Host 'Stopping the running Connector...'
+        & $node $launcher --stop | Out-Null
+    }
+    Get-ChildItem -LiteralPath $payload -File | Copy-Item -Destination $install -Force
+    Copy-Item -LiteralPath $package -Destination (Join-Path $install 'plugin.ccx') -Force
+    $installJson = @{ platform = 'win32'; installedAt = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json
+    [IO.File]::WriteAllText((Join-Path $install 'install.json'), $installJson)
+    # The Codex version lives in codex.json in the connection folder, so updates made from
+    # the panel survive a reinstall.
+    $codexVersion = (& $node $launcher --codex-version | Select-Object -Last 1).Trim()
+    if ($LASTEXITCODE -ne 0 -or $codexVersion -notmatch '^\d+\.\d+\.\d+') { throw 'Could not read the Codex version.' }
+    Write-Host "Preparing Codex $codexVersion..."
+    & $node $npm exec --yes "--package=@openai/codex@$codexVersion" -- $node (Join-Path $install 'probe.mjs') status
+    if ($LASTEXITCODE -ne 0) { throw 'Codex setup failed.' }
 
     Write-Host 'Installing the Photoshop panel. Confirm the Adobe dialog if shown.'
     $adobe = Start-Process -FilePath $upia -ArgumentList ('/install "' + $package + '"') -PassThru -Wait
@@ -64,14 +75,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not start Connector. See connector.log in the connection folder.' }
 
     $shell = New-Object -ComObject WScript.Shell
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $shortcut = $shell.CreateShortcut((Join-Path $desktop 'TTPQ Connector.lnk'))
-    $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
-    $shortcut.Arguments = '"' + (Join-Path $install 'TTPQ Connector Windows.vbs') + '"'
-    $shortcut.WorkingDirectory = $install
-    $shortcut.Save()
+    $vbs = Join-Path $install 'TTPQ Connector Windows.vbs'
+    function New-ConnectorShortcut($folder, $arguments) {
+        $shortcut = $shell.CreateShortcut((Join-Path $folder 'TTPQ Connector.lnk'))
+        $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $shortcut.Arguments = ('"' + $vbs + '" ' + $arguments).Trim()
+        $shortcut.WorkingDirectory = $install
+        $shortcut.Save()
+    }
+    New-ConnectorShortcut ([Environment]::GetFolderPath('DesktopDirectory')) ''
+    $startup = [Environment]::GetFolderPath('Startup')
+    $answer = Read-Host 'Start Connector automatically when you sign in to Windows? [Y/n]'
+    if ($answer -match '^(n|no)$') {
+        Remove-Item -LiteralPath (Join-Path $startup 'TTPQ Connector.lnk') -ErrorAction SilentlyContinue
+        Write-Host 'Autostart is off. Use the TTPQ Connector shortcut or Open Connector in the panel.'
+    } else {
+        New-ConnectorShortcut $startup '/quiet'
+        Write-Host 'Connector will start automatically when you sign in.'
+    }
     Write-Host 'Setup finished. In Photoshop, open Plugins > TTPQ AI Studio.'
-    Write-Host 'Click Ket noi and select the connection folder printed above. This is a one-time Photoshop permission.'
+    Write-Host 'The panel finds the Connector by itself. Sign in to ChatGPT from Settings in the panel.'
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1

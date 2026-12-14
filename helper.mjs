@@ -1,9 +1,15 @@
+import { spawn } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { withCodex, newThread, requireChatGPT, listImageWorkflowModels } from './codex.mjs';
+import {
+  appDir, codexExecArgs, codexPackage, installInfo, isVersion, nodeSatisfies, npmCli, productVersion, readCodexConfig,
+  root, verifiedCodexVersion, writeCodexConfig,
+} from './connector-config.mjs';
+import { appInfo, appRollback, appUpdate, diagnostics } from './updater.mjs';
 
-const root = resolve(process.env.TTPQ_CONNECTION_DIR || join(homedir(), 'TTPQ AI Studio Connection'));
+const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
 const bridge = await mkdtemp(join(root, 'session-'));
 const maxBody = 8 * 1024 * 1024;
@@ -65,7 +71,20 @@ async function handle(directory, signal) {
     const info = await lstat(requestFile);
     if (!info.isFile() || info.size > maxBody) throw new Error('Yêu cầu không hợp lệ hoặc ảnh quá lớn.');
     const payload = JSON.parse(await readFile(requestFile, 'utf8'));
+    job: {
     const status = payload?.type === 'status';
+    if (accountJobs.has(payload?.type)) {
+      reply = await accountJob(payload, directory, signal);
+      break job;
+    }
+    if (codexJobs.has(payload?.type)) {
+      reply = await codexJob(payload, directory, signal);
+      break job;
+    }
+    if (payload?.type === 'app-info') { reply = await appInfo(payload.force === true); break job; }
+    if (payload?.type === 'app-update') { reply = await appUpdate(directory, signal); break job; }
+    if (payload?.type === 'app-rollback') { reply = await appRollback(directory, signal); break job; }
+    if (payload?.type === 'diagnostics') { reply = await diagnostics(); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
         (payload.source !== undefined && typeof payload.source !== 'string'))) {
@@ -79,13 +98,7 @@ async function handle(directory, signal) {
     if (!status) await writeFile(join(directory, 'connecting'), '');
     reply = await withCodex(workspace, async ({ request, imageTurn }) => {
       const { account } = await request('account/read', { refreshToken: false });
-      if (status) return {
-        auth: account?.type ?? null,
-        plan: account?.planType ?? null,
-        models: account?.type === 'chatgpt' ? await listImageWorkflowModels(request) : [],
-        maxReferences,
-        imageGuidance: true,
-      };
+      if (status) return statusReply(request, account);
       requireChatGPT(account);
 
       const settings = {};
@@ -109,7 +122,7 @@ async function handle(directory, signal) {
         if (bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw new Error('Ảnh đầu vào không phải JPEG.');
         source = join(workspace, 'source.jpg');
         await writeFile(source, bytes, { mode: 0o600 });
-        prompt = 'Edit attachment 1, the original Photoshop crop. Keep the exact framing, aspect ratio, object locations, and lighting except as requested. ' + payload.prompt;
+        prompt = 'Edit attachment 1, the original Photoshop crop. Keep the exact framing, aspect ratio, object locations, colors, white balance, and lighting except as requested. ' + payload.prompt;
         prompt += '\n\nFor a person or character replacement, use the original crop as the authority for pose, scale, and framing. If the original head is fully visible and the user has not asked to reframe, keep the entire replacement head, including hair and headwear, visible with clearance above it. Do not zoom in or enlarge the replacement to match a reference close-up. Keep the new silhouette inside the editable area without clipping anatomical features at its boundary. If larger hair or headwear would not fit, adapt its silhouette naturally rather than cutting it off. Do not invent body parts outside the framing of the original crop.';
       }
       const references = await stageReferences(directory, workspace, payload.references ?? []);
@@ -150,18 +163,226 @@ async function handle(directory, signal) {
       await writeFile(join(directory, 'result.png'), png, { mode: 0o600 });
       return { image: true };
     }, signal);
+    }
   } catch (error) {
-    reply = { error: error.message };
+    reply = { error: error.message, needsLogin: isAuthError(error) };
   } finally {
     if (workspace) await rm(workspace, { recursive: true, force: true }).catch(console.error);
   }
 
+  const restart = reply?.restart;
+  if (restart) delete reply.restart;
   const pending = join(directory, 'response.tmp');
   await writeFile(pending, JSON.stringify(reply), { mode: 0o600 });
   await rename(pending, join(directory, 'response.json'));
+  if (restart) restartConnector();
   if (reply.image) console.log('[TTPQ] Đã gửi PNG cho Photoshop.');
   else if (reply.error) console.log('[TTPQ] Tác vụ không hoàn tất. Xem chi tiết trong panel.');
-  else console.log('[TTPQ] Trạng thái kết nối: ' + (reply.auth ?? 'chưa đăng nhập'));
+  else if ('auth' in reply) console.log('[TTPQ] Trạng thái kết nối: ' + (reply.auth ?? 'chưa đăng nhập'));
+}
+
+// ---- Account: status, sign-in, sign-out ----
+const accountJobs = new Set(['login', 'logout']);
+const loginTimeoutMs = 15 * 60_000;
+
+function isAuthError(error) {
+  const text = String(error?.message ?? error);
+  return /Cần đăng nhập ChatGPT|unauthori[sz]ed|\b401\b|refresh token|sign in again|log in again|not logged in|login required/i.test(text);
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise(resolveWait => setTimeout(() => resolveWait(null), ms))]);
+}
+
+function summarizeLimits(result) {
+  const snapshot = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
+  if (!snapshot) return null;
+  const windows = [snapshot.primary, snapshot.secondary].filter(Boolean).map(window => ({
+    usedPercent: window.usedPercent,
+    windowMinutes: window.windowDurationMins ?? null,
+    resetsAt: window.resetsAt ? window.resetsAt * (window.resetsAt < 1e12 ? 1000 : 1) : null,
+  }));
+  return { windows, reached: snapshot.rateLimitReachedType ?? null, allowed: result.ordinaryUsageAllowed ?? null };
+}
+
+async function statusReply(request, account) {
+  const signedIn = account?.type === 'chatgpt';
+  let limits = null;
+  if (signedIn) {
+    try {
+      limits = summarizeLimits(await withTimeout(request('account/rateLimits/read', null), 5000));
+    } catch {
+      // Usage is informational only.
+    }
+  }
+  return {
+    auth: account?.type ?? null,
+    plan: account?.planType ?? null,
+    email: signedIn ? account.email ?? null : null,
+    workspace: signedIn ? account.workspaceName ?? null : null,
+    limits,
+    codexVersion: runningCodexVersion,
+    connectorVersion: await productVersion(),
+    installed: Boolean(await installInfo()),
+    models: signedIn ? await listImageWorkflowModels(request) : [],
+    maxReferences,
+    imageGuidance: true,
+    accountTools: true,
+  };
+}
+
+async function writeJson(path, value) {
+  const temporary = path + '.tmp';
+  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+  await rename(temporary, path);
+}
+
+async function accountJob(payload, directory, signal) {
+  const workspace = await mkdtemp(join(tmpdir(), 'inpaintkit-account-'));
+  try {
+    return await withCodex(workspace, async ({ request, observe }) => {
+      if (payload.type === 'logout') {
+        await request('account/logout', null);
+        const { account } = await request('account/read', { refreshToken: false });
+        return statusReply(request, account);
+      }
+      const device = payload.method === 'device';
+      // Browser sign-in returns to a local callback on this machine; the device code works
+      // even when that callback cannot run, at the cost of typing a code.
+      const { match } = await observe(async () => {
+        const login = await request('account/login/start', device ? { type: 'chatgptDeviceCode' } : { type: 'chatgpt' });
+        await writeJson(join(directory, 'login.json'), {
+          method: device ? 'device' : 'browser',
+          authUrl: login.authUrl ?? null,
+          userCode: login.userCode ?? null,
+          verificationUrl: login.verificationUrl ?? null,
+        });
+        signal.addEventListener('abort', () => {
+          request('account/login/cancel', { loginId: login.loginId }).catch(() => {});
+        }, { once: true });
+        return login;
+      }, ({ method }) => method === 'account/login/completed',
+      ({ params }, login) => !params.loginId || params.loginId === login.loginId, loginTimeoutMs);
+      if (!match.params.success) {
+        throw new Error('Đăng nhập ChatGPT chưa thành công' + (match.params.error ? ': ' + match.params.error : '.'));
+      }
+      const { account } = await request('account/read', { refreshToken: false });
+      return statusReply(request, account);
+    }, signal);
+  } finally {
+    await rm(workspace, { recursive: true, force: true }).catch(console.error);
+  }
+}
+
+// ---- Codex CLI version: check, update, roll back ----
+const codexJobs = new Set(['codex-info', 'codex-update', 'codex-rollback']);
+const registryUrl = 'https://registry.npmjs.org/' + codexPackage.replace('/', '%2f');
+
+async function registry() {
+  const response = await fetch(registryUrl, {
+    headers: { accept: 'application/vnd.npm.install-v1+json' },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error('npm registry trả lỗi ' + response.status + '.');
+  return response.json();
+}
+
+async function codexInfo(force) {
+  const config = await readCodexConfig();
+  let check = config.lastCheck;
+  let checkError = null;
+  if (force || !check || !(Date.now() - check.at < 24 * 3600_000)) {
+    try {
+      const data = await registry();
+      const latest = data['dist-tags']?.latest;
+      if (!isVersion(latest)) throw new Error('Không đọc được bản mới nhất.');
+      check = { at: Date.now(), latest, engines: data.versions?.[latest]?.engines?.node ?? null };
+      await writeCodexConfig({ lastCheck: check });
+    } catch (error) {
+      checkError = 'Không kiểm tra được bản mới: ' + error.message;
+    }
+  }
+  return {
+    current: runningCodexVersion ?? config.version,
+    configured: config.version,
+    previous: config.previous,
+    verified: verifiedCodexVersion,
+    latest: check?.latest ?? null,
+    latestEngines: check?.engines ?? null,
+    latestSupported: check ? nodeSatisfies(check.engines) : null,
+    node: process.versions.node,
+    checkedAt: check?.at ?? null,
+    checkError,
+  };
+}
+
+function run(command, args, signal, timeoutMs) {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(command, args, { cwd: appDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    const collect = chunk => { output = (output + chunk).slice(-4000); };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    const kill = () => child.kill();
+    const timer = setTimeout(() => { output += '\nHết thời gian chờ.'; kill(); }, timeoutMs);
+    signal.addEventListener('abort', kill, { once: true });
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('exit', code => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', kill);
+      if (signal.aborted) reject(signal.reason);
+      else if (code === 0) resolveRun(output);
+      else reject(new Error(output.trim().split('\n').slice(-3).join(' ') || 'Mã thoát ' + code));
+    });
+  });
+}
+
+async function switchCodex(version, directory, signal) {
+  const current = runningCodexVersion ?? (await readCodexConfig()).version;
+  if (version === current) throw new Error('Connector đang dùng Codex ' + version + '.');
+  await writeFile(join(directory, 'downloading'), '');
+  const npm = await npmCli();
+  // Download the new version next to the running one and run a smoke test that spends no image quota.
+  try {
+    const output = await run(process.execPath, codexExecArgs(npm, version, [process.execPath, join(appDir, 'probe.mjs'), 'smoke']),
+      signal, 10 * 60_000);
+    const agent = /"userAgent":"[^"]*?\/(\d+\.\d+\.\d+[^ "]*)/.exec(output)?.[1];
+    if (agent && agent !== version) throw new Error('App Server báo phiên bản ' + agent + '.');
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error('Codex ' + version + ' chưa chạy được với plugin, vẫn giữ bản ' + current + '. ' + error.message);
+  }
+  await writeFile(join(directory, 'restarting'), '');
+  await writeCodexConfig({ version, previous: current });
+  console.log('[TTPQ] Chuyển Codex ' + current + ' → ' + version + ', khởi động lại Connector.');
+  return { ok: true, version, previous: current, restart: true };
+}
+
+async function codexJob(payload, directory, signal) {
+  if (payload.type === 'codex-info') return codexInfo(payload.force === true);
+  if (payload.type === 'codex-rollback') {
+    const { previous } = await readCodexConfig();
+    if (!previous) throw new Error('Chưa có bản Codex trước để quay lại.');
+    return switchCodex(previous, directory, signal);
+  }
+  const version = payload.version;
+  if (!isVersion(version)) throw new Error('Phiên bản Codex không hợp lệ.');
+  if (version !== verifiedCodexVersion) {
+    const data = await registry();
+    const meta = data.versions?.[version];
+    if (!meta) throw new Error('Không có Codex ' + version + ' trên npm.');
+    if (!nodeSatisfies(meta.engines?.node)) {
+      throw new Error('Codex ' + version + ' cần Node ' + meta.engines.node + ', Connector đang chạy Node ' + process.versions.node + '. Cài lại bộ cài mới để cập nhật Node.');
+    }
+  }
+  return switchCodex(version, directory, signal);
+}
+
+function restartConnector() {
+  const child = spawn(process.execPath, [join(appDir, 'connector-launch.mjs'), '--restart'], {
+    cwd: appDir, detached: true, windowsHide: true, stdio: 'ignore',
+  });
+  child.unref();
 }
 
 async function scan() {

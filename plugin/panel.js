@@ -1,7 +1,9 @@
 const { action, app, constants, core, imaging } = require('photoshop');
 const { localFileSystem, formats } = require('uxp').storage;
+const { shell } = require('uxp');
 const stylePresets = require('./presets.js');
-const { blendEdges } = require('./edge-blend.js');
+const { morphMask, chamferDistances, NONZERO } = require('./edge-blend.js');
+const colorMatch = require('./color-match.js');
 const byId = id => document.getElementById(id);
 const profile = 'sRGB IEC61966-2.1';
 const connectionKey = 'ttpq.connection-folder.v1';
@@ -36,9 +38,23 @@ const referenceRoles = [
 ];
 const aspectRatios = [null, [1, 1], [2, 3], [3, 2]];
 const referenceLimit = 4;
+const cropContextLimit = 4096;
+const modelInputSide = 1024;
+
+function errorMessage(error) {
+  if (typeof error?.message === 'string' && error.message.trim()) return error.message;
+  if (typeof error === 'string' && error.trim()) return error;
+  return 'Photoshop hoặc Connector không trả chi tiết lỗi. Xem Console trong UXP Developer Tool.';
+}
+
+function connectorMissing(message) {
+  const error = new Error(message);
+  error.connectorMissing = true;
+  return error;
+}
 
 async function findSession() {
-  if (!bridge) throw new Error('Chọn thư mục kết nối được in trong Terminal.');
+  if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector. Mở TTPQ Connector hoặc bấm Kết nối để chọn thư mục.');
   const entries = await bridge.getEntries();
   let newest;
   let latest = Date.now() - 10_000;
@@ -53,11 +69,14 @@ async function findSession() {
       newest = entry;
     }
   }
-  if (!newest) throw new Error('Connector chưa chạy. Mở Connector rồi thử lại; không cần chọn lại thư mục.');
+  if (!newest) throw connectorMissing('Connector chưa chạy.');
   return newest;
 }
 
-async function call(payload, session) {
+const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000 };
+
+async function call(payload, session, hooks) {
   const target = session ?? await findSession();
   const job = await target.createFolder('job-' + Date.now() + '-' + Math.random().toString(36).slice(2));
   let completed = false;
@@ -90,33 +109,38 @@ async function call(payload, session) {
     const ready = await job.createFile('ready');
     queued = true;
     await ready.write('ready');
-    if (payload.type === 'image') {
+    if (payload.type !== 'status' && payload.type !== 'codex-info') {
       activeJob = job;
       cancelRequested = false;
-      byId('status').textContent = 'Đang chờ Connector…';
+      if (payload.type === 'image') setStage('Đang chờ Connector nhận việc…');
       byId('cancel').disabled = false;
     }
-    const deadline = Date.now() + (payload.type === 'status' ? 20_000 : 360_000);
+    const deadline = Date.now() + (callDeadlines[payload.type] ?? 360_000);
     while (Date.now() < deadline) {
       const files = await job.getEntries();
       const response = files.find(file => file.name === 'response.json');
       if (response) {
         completed = true;
         const result = JSON.parse(await response.read());
-        if (result.error) throw new Error(result.error);
+        if (result.error) {
+          const error = new Error(result.error);
+          error.needsLogin = result.needsLogin === true;
+          throw error;
+        }
         if (result.image) {
-          byId('status').textContent = 'Đang nhận ảnh…';
+          setStage('Đang nhận ảnh…');
           const image = await job.getEntry('result.png');
           return await image.read({ format: formats.binary });
         }
         return result;
       }
+      if (hooks?.onPoll && !cancelRequested) await hooks.onPoll(new Set(files.map(file => file.name)), job);
       if (payload.type === 'image' && !cancelRequested) {
         const names = new Set(files.map(file => file.name));
         const stage = names.has('delivering') ? 'Đang chuẩn bị trả ảnh…'
-          : names.has('submitted') ? 'Đang chờ GPT Image…'
+          : names.has('submitted') ? 'GPT Image đang vẽ · thường khoảng ' + clock(expectedImageMs)
           : names.has('connecting') ? 'Đang kết nối Codex…' : '';
-        if (stage && byId('status').textContent !== stage) byId('status').textContent = stage;
+        if (stage) setStage(stage);
       }
       await new Promise(resolve => setTimeout(resolve, 350));
     }
@@ -142,6 +166,20 @@ function cropAxis(start, end, side, limit) {
   return [offset, offset + side];
 }
 
+function borderColor(source, width, height, components) {
+  // Flat padding in the crop's own average edge color biases the model's
+  // white balance far less than neutral gray.
+  const total = [0, 0, 0];
+  let count = 0;
+  const add = index => {
+    for (let channel = 0; channel < 3; channel++) total[channel] += source[index * components + channel];
+    count++;
+  };
+  for (let x = 0; x < width; x++) { add(x); add((height - 1) * width + x); }
+  for (let y = 1; y < height - 1; y++) { add(y * width); add(y * width + width - 1); }
+  return total.map(value => Math.round(value / count));
+}
+
 async function encodeSquareCrop(imageData) {
   const { width, height, components } = imageData;
   const side = Math.max(width, height);
@@ -151,9 +189,14 @@ async function encodeSquareCrop(imageData) {
   try {
     if (width !== height) {
       const source = await imageData.getData({ chunky: true });
-      const bytes = new Uint8Array(side * side * components).fill(128);
-      if (components === 4) {
-        for (let alpha = 3; alpha < bytes.length; alpha += 4) bytes[alpha] = 255;
+      const fill = borderColor(source, width, height, components);
+      const bytes = new Uint8Array(side * side * components);
+      for (let pixel = 0; pixel < side * side; pixel++) {
+        const offset = pixel * components;
+        bytes[offset] = fill[0];
+        bytes[offset + 1] = fill[1];
+        bytes[offset + 2] = fill[2];
+        if (components === 4) bytes[offset + 3] = 255;
       }
       const stride = width * components;
       for (let row = 0; row < height; row++) {
@@ -164,27 +207,30 @@ async function encodeSquareCrop(imageData) {
       });
     }
     const source = await imaging.encodeImageData({ imageData: padded ?? imageData, base64: true });
-    return { source, left, top, width, height, side };
+    return { source, left, top, width, height, side, padded: width !== height };
   } finally {
     padded?.dispose();
   }
 }
 
 async function encodeSelectionGuide(selection) {
-  const { crop, square, mask, maskBounds, maskWidth, maskHeight } = selection;
+  const { crop, square, coverage } = selection;
+  const cropWidth = crop.right - crop.left;
+  const cropHeight = crop.bottom - crop.top;
   const bytes = new Uint8Array(square.side * square.side * 3);
-  const scaleX = square.width / (crop.right - crop.left);
-  const scaleY = square.height / (crop.bottom - crop.top);
-  // Keep narrow and disconnected selections visible in the downscaled guide.
-  for (let row = 0; row < maskHeight; row++) {
-    const y = Math.floor((maskBounds.top + row - crop.top) * scaleY);
-    if (y < 0 || y >= square.height) continue;
-    for (let column = 0; column < maskWidth; column++) {
-      if (!mask[row * maskWidth + column]) continue;
-      const x = Math.floor((maskBounds.left + column - crop.left) * scaleX);
-      if (x < 0 || x >= square.width) continue;
-      const pixel = ((square.top + y) * square.side + square.left + x) * 3;
-      bytes.fill(255, pixel, pixel + 3);
+  const scaleX = square.width / cropWidth;
+  const scaleY = square.height / cropHeight;
+  // Forward-map every covered pixel so narrow and disconnected selections stay
+  // visible in the downscaled guide.
+  const column = new Int32Array(cropWidth);
+  for (let x = 0; x < cropWidth; x++) column[x] = Math.min(square.width - 1, Math.floor(x * scaleX)) * 3;
+  for (let y = 0; y < cropHeight; y++) {
+    const row = ((square.top + Math.min(square.height - 1, Math.floor(y * scaleY))) * square.side + square.left) * 3;
+    const base = y * cropWidth;
+    for (let x = 0; x < cropWidth; x++) {
+      if (coverage[base + x] < 128) continue;
+      const pixel = row + column[x];
+      bytes[pixel] = 255; bytes[pixel + 1] = 255; bytes[pixel + 2] = 255;
     }
   }
   const imageData = await imaging.createImageDataFromBuffer(bytes, {
@@ -198,99 +244,162 @@ async function encodeSelectionGuide(selection) {
   }
 }
 
-async function captureSelection(withGuide) {
+function selectionSize(bounds) {
+  return { width: bounds.right - bounds.left, height: bounds.bottom - bounds.top };
+}
+
+function selectionWarning(doc, bounds) {
+  if (bounds.left < 0 || bounds.top < 0 || bounds.right > doc.width || bounds.bottom > doc.height) {
+    return 'Vùng chọn phải nằm hoàn toàn trong canvas.';
+  }
+  return '';
+}
+
+function refreshSelectionSize() {
+  if (!editMode || busy) return;
+  let label = 'Chưa có ảnh đang mở';
+  let name = 'Chưa mở ảnh';
+  let warning = '';
+  try {
+    if (app.documents.length) {
+      const doc = app.activeDocument;
+      name = doc.name;
+      const bounds = doc.selection.bounds;
+      label = 'Chưa có vùng chọn · dùng Marquee hoặc Lasso để chọn';
+      if (bounds) {
+        const { width, height } = selectionSize(bounds);
+        warning = selectionWarning(doc, bounds);
+        label = width + ' × ' + height + ' px' + (warning ? ' · ' + warning : '');
+      }
+    }
+  } catch {
+    label = 'Chưa đọc được vùng chọn';
+  }
+  const size = byId('selection-size');
+  const message = 'Vùng chọn: ' + label;
+  if (size.textContent !== message) size.textContent = message;
+  size.setAttribute('data-warning', String(Boolean(warning)));
+  const title = byId('document-name');
+  if (title.textContent !== name) {
+    title.textContent = name;
+    title.setAttribute('title', name);
+  }
+}
+
+const lastSelectionChannel = 'TTPQ · Vùng chọn gần nhất';
+
+async function saveSelectionChannel(doc) {
+  // Keep one reusable copy of the last selection (Select > Load Selection).
+  try {
+    for (const channel of Array.from(doc.channels)) {
+      if (channel.name === lastSelectionChannel) await channel.remove();
+    }
+    await action.batchPlay([{
+      _obj: 'duplicate',
+      _target: [{ _ref: 'channel', _property: 'selection' }],
+      name: lastSelectionChannel,
+      _options: { dialogOptions: 'dontDisplay' },
+    }], {});
+  } catch (error) {
+    console.warn('[TTPQ AI Studio] Không lưu được vùng chọn:', error);
+  }
+}
+
+async function captureSelection({ withGuide, context, maskAmount }) {
   return core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở ảnh cần sửa trong Photoshop.');
     const doc = app.activeDocument;
     if (doc.mode !== constants.DocumentMode.RGB || doc.bitsPerChannel !== constants.BitsPerChannelType.EIGHT) {
       throw new Error('Bản thử chỉnh vùng chọn hỗ trợ tài liệu RGB 8 bit.');
     }
-    const bounds = doc.selection.bounds;
-    if (!bounds) throw new Error('Tạo vùng chọn trước khi sửa.');
-    const width = bounds.right - bounds.left;
-    const height = bounds.bottom - bounds.top;
+    const selected = doc.selection.bounds;
+    if (!selected) throw new Error('Tạo vùng chọn trước khi sửa.');
+    const warning = selectionWarning(doc, selected);
+    if (warning) throw new Error(warning);
+    const grow = Math.max(0, maskAmount);
+    const bounds = {
+      left: Math.max(0, selected.left - grow), top: Math.max(0, selected.top - grow),
+      right: Math.min(doc.width, selected.right + grow), bottom: Math.min(doc.height, selected.bottom + grow),
+    };
+    const { width, height } = selectionSize(bounds);
     const extent = Math.ceil(Math.max(width, height));
-    const side = Math.min(Math.max(doc.width, doc.height), extent + Math.max(32, Math.ceil(extent * 0.35)), 4096);
+    // Limit extra context, not the selection itself. Keep this geometry in
+    // document pixels so the generated edit can be aligned to the original mask.
+    const contextSide = Math.min(extent + Math.max(32, Math.ceil(extent * context)), cropContextLimit);
+    const side = Math.min(Math.max(doc.width, doc.height), Math.max(extent, contextSide));
     const cropWidth = Math.min(side, doc.width);
     const cropHeight = Math.min(side, doc.height);
-    if (width > cropWidth || height > cropHeight ||
-        bounds.left < 0 || bounds.top < 0 || bounds.right > doc.width || bounds.bottom > doc.height) {
-      throw new Error('Vùng chọn quá lớn cho bản thử. Hãy chọn vùng nhỏ hơn.');
-    }
     const [left, right] = cropAxis(bounds.left, bounds.right, cropWidth, doc.width);
     const [top, bottom] = cropAxis(bounds.top, bounds.bottom, cropHeight, doc.height);
     const crop = { left, top, right, bottom };
     const mask = await imaging.getSelection({ documentID: doc.id });
+    let coverage;
     try {
-      const pixels = await imaging.getPixels({
-        documentID: doc.id, sourceBounds: crop,
-        targetSize: cropWidth >= cropHeight ? { width: Math.min(side, 1024) } : { height: Math.min(side, 1024) },
-        colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: true,
+      coverage = maskForCrop({
+        crop, mask: new Uint8Array(await mask.imageData.getData()),
+        maskWidth: mask.imageData.width, maskHeight: mask.imageData.height, maskBounds: mask.sourceBounds,
       });
-      try {
-        const scale = 2 ** (pixels.level ?? 0);
-        if (Object.keys(crop).some(key => Math.abs(pixels.sourceBounds[key] * scale - crop[key]) >= scale)) {
-          throw new Error('Vùng cắt có phần trống. Bản thử cần ảnh nền phủ hết vùng cắt.');
-        }
-        const square = await encodeSquareCrop(pixels.imageData);
-        const x = Math.round(100 * (square.left + (bounds.left + bounds.right - 2 * left) * square.width / (2 * cropWidth)) / square.side);
-        const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
-        const selection = {
-          id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y,
-          mask: new Uint8Array(await mask.imageData.getData()),
-          maskWidth: mask.imageData.width, maskHeight: mask.imageData.height,
-          maskBounds: mask.sourceBounds,
-        };
-        if (withGuide) selection.guide = await encodeSelectionGuide(selection);
-        return selection;
-      } finally {
-        pixels.imageData.dispose();
-      }
     } finally {
       mask.imageData.dispose();
+    }
+    morphMask(coverage, cropWidth, cropHeight, maskAmount);
+    let covered = false;
+    for (let index = 0; index < coverage.length && !covered; index++) covered = coverage[index] !== 0;
+    if (!covered) throw new Error('Vùng chọn trống sau khi thu nhỏ mask.');
+    const pixels = await imaging.getPixels({
+      documentID: doc.id, sourceBounds: crop,
+      targetSize: cropWidth >= cropHeight
+        ? { width: Math.min(side, modelInputSide) }
+        : { height: Math.min(side, modelInputSide) },
+      colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: true,
+    });
+    try {
+      const scale = 2 ** (pixels.level ?? 0);
+      if (Object.keys(crop).some(key => Math.abs(pixels.sourceBounds[key] * scale - crop[key]) >= scale)) {
+        throw new Error('Vùng cắt có phần trống. Bản thử cần ảnh nền phủ hết vùng cắt.');
+      }
+      const square = await encodeSquareCrop(pixels.imageData);
+      const x = Math.round(100 * (square.left + (bounds.left + bounds.right - 2 * left) * square.width / (2 * cropWidth)) / square.side);
+      const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
+      const selection = {
+        id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage,
+        selectionWidth: width, selectionHeight: height,
+      };
+      if (withGuide) selection.guide = await encodeSelectionGuide(selection);
+      await saveSelectionChannel(doc);
+      return selection;
+    } finally {
+      pixels.imageData.dispose();
     }
   }, { commandName: 'InpaintKit: Đọc vùng chọn' });
 }
 
-function maskForCrop(selection) {
-  const { crop, mask, maskBounds, maskWidth, maskHeight } = selection;
-  const width = crop.right - crop.left;
-  const height = crop.bottom - crop.top;
+function maskForCrop({ crop, mask, maskBounds, maskWidth, maskHeight }) {
   if (mask.length !== maskWidth * maskHeight) throw new Error('Dữ liệu mask vùng chọn không hợp lệ.');
-  const coverage = new Uint8Array(width * height);
-  const left = Math.max(crop.left, maskBounds.left);
-  const top = Math.max(crop.top, maskBounds.top);
-  const right = Math.min(crop.right, maskBounds.left + maskWidth);
-  const bottom = Math.min(crop.bottom, maskBounds.top + maskHeight);
-  if (right <= left || bottom <= top) throw new Error('Mask không giao với vùng ảnh cần ghép.');
-  for (let y = top; y < bottom; y++) {
-    const start = (y - maskBounds.top) * maskWidth + left - maskBounds.left;
-    coverage.set(mask.subarray(start, start + right - left), (y - crop.top) * width + left - crop.left);
+  if (Math.min(crop.right, maskBounds.left + maskWidth) <= Math.max(crop.left, maskBounds.left) ||
+      Math.min(crop.bottom, maskBounds.top + maskHeight) <= Math.max(crop.top, maskBounds.top)) {
+    throw new Error('Mask không giao với vùng ảnh cần ghép.');
   }
-  return coverage;
+  return placeMask(crop, { data: mask, bounds: maskBounds, width: maskWidth, height: maskHeight }, 0);
 }
 
-async function protectOutsideSelection(imageData, coverage, original, featherRadius = 0) {
+async function harmonizeResult(imageData, coverage, original, options) {
   const { width, height, components } = imageData;
-  const pixels = await imageData.getData({ chunky: true });
+  const pixels = new Uint8Array(await imageData.getData({ chunky: true }));
   if ((components !== 3 && components !== 4) || pixels.length !== coverage.length * components) {
     throw new Error('Không đọc được dữ liệu RGB của ảnh kết quả.');
   }
-  if (featherRadius) blendEdges(coverage, width, height, featherRadius, { data: pixels, components }, original);
-  const rgba = new Uint8Array(coverage.length * 4);
-  for (let pixel = 0; pixel < coverage.length; pixel++) {
-    if (coverage[pixel] === 0) continue;
-    const input = pixel * components;
-    const output = pixel * 4;
-    rgba[output] = pixels[input];
-    rgba[output + 1] = pixels[input + 1];
-    rgba[output + 2] = pixels[input + 2];
-    rgba[output + 3] = components === 4 ? pixels[input + 3] : 255;
-  }
-  // Partial coverage stays in the editable Photoshop mask to avoid applying feathering twice.
-  return imaging.createImageDataFromBuffer(rgba, {
+  // The whole crop stays on the layer; only the Photoshop mask hides it, so the
+  // mask can be painted wider later. Partial coverage lives only in that mask.
+  const { rgba, report } = colorMatch.harmonize({
+    width, height, coverage, options,
+    rendered: { data: pixels, components },
+    original,
+  });
+  const result = await imaging.createImageDataFromBuffer(rgba, {
     width, height, components: 4, chunky: true, colorSpace: 'RGB', colorProfile: profile,
   });
+  return { imageData: result, report };
 }
 
 async function readOriginalCrop(selection) {
@@ -306,7 +415,7 @@ async function readOriginalCrop(selection) {
     const data = new Uint8Array(await imageData.getData({ chunky: true }));
     return data.length === width * height * components ? { data, components } : null;
   } catch {
-    return null; // Feather the mask even if the source cannot be sampled.
+    return null; // Still import the edit if the source cannot be sampled.
   } finally {
     imageData?.dispose();
   }
@@ -385,6 +494,11 @@ async function importImage(bytes, selection, generation) {
     await file.write(bytes, { format: formats.binary });
     return await core.executeAsModal(async context => {
       if (!selection) return importGeneration(file, generation, context);
+      let layerId;
+      let summary = '';
+      const timings = {};
+      let mark = Date.now();
+      const lap = name => { const now = Date.now(); timings[name] = now - mark; mark = now; };
       const target = Array.from(app.documents).find(doc => doc.id === selection.id);
       if (!target || target.width !== selection.width || target.height !== selection.height) {
         throw new Error('Tài liệu gốc đã đóng hoặc đổi kích thước.');
@@ -393,6 +507,7 @@ async function importImage(bytes, selection, generation) {
       try {
         if (result.width !== result.height) throw new Error('Ảnh trả về không vuông; không ghép để tránh làm méo ảnh.');
         if (result.width !== selection.side) await result.resizeImage(selection.side, selection.side);
+        lap('open');
         const { crop, square, side } = selection;
         const width = crop.right - crop.left;
         const height = crop.bottom - crop.top;
@@ -409,11 +524,16 @@ async function importImage(bytes, selection, generation) {
           if (pixels.imageData.width !== width || pixels.imageData.height !== height) {
             throw new Error('Không thể đưa ảnh kết quả về kích thước vùng cắt.');
           }
-          const coverage = maskForCrop(selection);
-          const featherRadius = selection.blendEdges
-            ? Math.min(24, Math.floor(Math.min(selection.maskWidth, selection.maskHeight) * 0.035)) : 0;
-          const original = featherRadius ? await readOriginalCrop(selection) : null;
-          protectedPixels = await protectOutsideSelection(pixels.imageData, coverage, original, featherRadius);
+          const coverage = selection.coverage.slice();
+          const options = selection.blend;
+          const original = options.align || options.colorMatch || options.grain
+            ? await readOriginalCrop(selection) : null;
+          lap('read');
+          let report;
+          ({ imageData: protectedPixels, report } = await harmonizeResult(pixels.imageData, coverage, original, options));
+          summary = colorMatch.describeReport(report);
+          Object.assign(timings, report.timings);
+          mark = Date.now();
           mask = await imaging.createImageDataFromBuffer(coverage, {
             width, height, components: 1,
             colorSpace: 'Grayscale', colorProfile: 'Gray Gamma 2.2',
@@ -423,7 +543,8 @@ async function importImage(bytes, selection, generation) {
           let commit = false;
           try {
             const top = target.layers[0];
-            const layer = await target.createLayer({ name: 'InpaintKit · Vùng chỉnh sửa' });
+            const layer = await target.createLayer({ name: generation?.layerName ?? 'InpaintKit · Vùng chỉnh sửa' });
+            layerId = layer.id;
             if (top && target.layers[0].id !== layer.id) {
               layer.move(top, constants.ElementPlacement.PLACEBEFORE);
             }
@@ -437,6 +558,7 @@ async function importImage(bytes, selection, generation) {
           } finally {
             await context.hostControl.resumeHistory(history, commit);
           }
+          lap('write');
         } finally {
           pixels.imageData.dispose();
           protectedPixels?.dispose();
@@ -446,7 +568,8 @@ async function importImage(bytes, selection, generation) {
         app.activeDocument = result;
         await result.closeWithoutSaving();
       }
-      return 'Đã thêm layer có mask.';
+      lap('close');
+      return { message: 'Đã thêm layer có mask.' + (summary ? ' ' + summary.charAt(0).toUpperCase() + summary.slice(1) + '.' : ''), layerId, timings };
     }, { commandName: 'InpaintKit: Nhập kết quả' });
   } finally {
     await file.delete();
@@ -457,31 +580,151 @@ async function run(action) {
   if (busy) return;
   busy = true;
   const buttons = ['connect', 'edit', 'generate', 'submit', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
-    'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend'].map(byId);
+    'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
+    'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'history-clear', 'preset'].map(byId)
+    .concat(variantButtons, quickButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
   syncReferenceControls();
+  renderHistory();
   byId('profile-suggestions').hidden = true;
-  byId('status').textContent = 'Đang xử lý…';
+  showStatus('Đang xử lý…');
   try {
-    byId('status').textContent = await action();
+    showStatus(await action());
   } catch (error) {
-    byId('status').textContent = error.message;
+    console.error('[TTPQ AI Studio]', error);
+    showStatus(errorAction(error));
   } finally {
     for (const button of buttons) button.disabled = false;
     busy = false;
+    renderHistory();
     syncModelControls();
     syncReferenceControls();
+    renderAccount();
+    renderCodex();
+    renderVersion();
   }
+}
+
+// Offer the one step that fixes an error, next to the message.
+function errorAction(error) {
+  const text = errorMessage(error);
+  if (error?.needsLogin) {
+    if (account) account.auth = null;
+    updateHeader();
+    return { text, action: { label: 'Đăng nhập lại', onClick: () => startLogin('browser') } };
+  }
+  if (error?.connectorMissing) {
+    return { text, action: bridge ? { label: 'Mở Connector', onClick: openConnector } : { label: 'Kết nối', onClick: chooseConnectionFolder } };
+  }
+  return text;
+}
+
+// A task returns either plain text or { text, details }: the details stay folded under "Chi tiết".
+let statusAction;
+
+function showStatus(result) {
+  const text = typeof result === 'string' ? result : result?.text ?? '';
+  const details = typeof result === 'string' ? '' : result?.details ?? '';
+  statusAction = typeof result === 'string' ? undefined : result?.action;
+  byId('status-action').hidden = !statusAction;
+  byId('status-action').textContent = statusAction?.label ?? '';
+  byId('status').textContent = text;
+  byId('status-details').textContent = details;
+  byId('status-details').hidden = true;
+  byId('status-more').hidden = !details;
+  byId('status-more').setAttribute('aria-expanded', 'false');
+  byId('status-more').textContent = 'Chi tiết';
+}
+
+function setStage(text) {
+  const phase = byId('job-phase');
+  if (phase.textContent !== text) phase.textContent = text;
+}
+
+function editPrompt(selection, prompt, shadow) {
+  let text = 'Keep the crop square and preserve its pixel framing. ';
+  if (selection.square.padded) {
+    text += 'Any flat solid-color padding bars are alignment guides: keep them in place and do not edit them. ';
+  }
+  text += `The selected area's center is about ${selection.x}% from the left and ${selection.y}% from the top. `;
+  text += 'Everything outside the edit area is context only: reproduce it unchanged, with the same white balance, ' +
+    'exposure, contrast, saturation, noise/grain and sharpness. Do not color-grade, relight, re-crop, zoom, or shift the image. ' +
+    'New content in the edit area must match the surrounding light direction, color temperature, shadows, perspective, ' +
+    'depth of field and grain so it blends seamlessly with the untouched pixels around it. ';
+  if (shadow) {
+    text += 'If an object is added, give it a contact shadow and cast shadow consistent with the scene lighting, ' +
+      'kept inside the edit area. ';
+  }
+  return text + prompt;
+}
+
+async function groupVariants(documentId, layerIds) {
+  await core.executeAsModal(async () => {
+    const doc = Array.from(app.documents).find(item => item.id === documentId);
+    if (!doc) return;
+    const layers = layerIds.map(id => Array.from(doc.layers).find(layer => layer.id === id)).filter(Boolean);
+    if (layers.length < 2) return;
+    await doc.createLayerGroup({ name: 'InpaintKit · Biến thể', fromLayers: layers });
+    // The newest variant sits on top; show it and hide the rest for comparison.
+    layers.forEach((layer, index) => { layer.visible = index === layers.length - 1; });
+  }, { commandName: 'InpaintKit: Gom biến thể' });
+}
+
+// GPT Image usually returns one image in about 75 s; the bar follows that estimate and holds at 99%
+// until the job really finishes.
+const expectedImageMs = 75000;
+
+function clock(ms) {
+  const seconds = Math.round(ms / 1000);
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function startProgress(images, startedAt) {
+  const bar = byId('progress');
+  const elapsed = byId('elapsed');
+  let done = 0;
+  let imageStart = null;
+  let percent = 0;
+  const render = () => {
+    const share = imageStart === null ? 0 : Math.min(1, (Date.now() - imageStart) / expectedImageMs);
+    percent = Math.max(percent, Math.min(99, Math.floor((done + share) / images * 100)));
+    bar.setAttribute('value', String(percent));
+    bar.value = percent;
+    elapsed.textContent = percent + '% · ' + clock(Date.now() - startedAt);
+  };
+  render();
+  const timer = setInterval(render, 500);
+  return {
+    beginImage(index) { done = index; imageStart = Date.now(); render(); },
+    complete() {
+      clearInterval(timer);
+      percent = 100;
+      bar.setAttribute('value', '100');
+      bar.value = 100;
+      elapsed.textContent = '100% · ' + clock(Date.now() - startedAt);
+    },
+    stop() { clearInterval(timer); },
+  };
 }
 
 async function createImage(edit) {
   const instruction = (byId('prompt').value ?? '').trim();
   if (!instruction) throw new Error('Nhập mô tả ảnh.');
-  if (!bridge) throw new Error('Chọn thư mục kết nối được in trong Terminal.');
+  if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
   byId('prompt').blur?.();
-  const edgeBlendEnabled = byId('edge-blend').checked;
   const withGuide = byId('selection-guide').checked;
+  const blend = {
+    colorMatch: byId('color-match').checked,
+    align: byId('align-result').checked,
+    grain: byId('grain-match').checked,
+  };
+  const softenEdges = byId('edge-blend').checked;
+  const quick = edit ? quickActions.find(item => item.id === activeQuickAction) : undefined;
+  const shadow = quick?.shadow ?? byId('cast-shadow').checked;
+  const context = Number(byId('context-amount').value) / 100;
+  const maskAmount = Math.max(Number(byId('mask-amount').value), quick?.minMask ?? -Infinity);
+  const variantCount = edit ? variantChoice : 1;
   let generation;
   if (!edit) {
     const ratioIndex = byId('aspect-ratio').selectedIndex;
@@ -498,20 +741,22 @@ async function createImage(edit) {
     };
   }
   const startedAt = Date.now();
-  const elapsed = byId('elapsed');
   const actions = byId('actions');
   const jobState = byId('job-state');
-  byId('status').textContent = edit ? 'Đang đọc vùng chọn…' : 'Đang chuẩn bị yêu cầu…';
-  byId('job-title').textContent = edit ? 'Sửa vùng chọn' : 'Tạo ảnh mới';
-  elapsed.textContent = '0:00';
+  const title = edit ? 'Sửa vùng chọn' : 'Tạo ảnh mới';
+  showStatus('');
+  setStage(edit ? 'Đang đọc vùng chọn…' : 'Đang chuẩn bị yêu cầu…');
+  byId('job-title').textContent = title;
   actions.hidden = true;
   actions.style.display = 'none';
   jobState.hidden = false;
   jobState.style.display = 'flex';
-  const timer = setInterval(() => {
-    const seconds = Math.floor((Date.now() - startedAt) / 1000);
-    elapsed.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-  }, 1000);
+  const progress = startProgress(edit ? variantCount : 1, startedAt);
+  const finished = () => {
+    const total = Date.now() - startedAt;
+    progress.complete();
+    return total;
+  };
   try {
     // Let the panel render before Photoshop takes modal control to read pixels.
     if (edit) await new Promise(resolve => setTimeout(resolve, 32));
@@ -520,24 +765,293 @@ async function createImage(edit) {
       ? [`${JSON.stringify(reference.character)} uses Reference ${index + 1} for character identity, distinguishing features, clothing, and visible head-to-body proportions. Do not use the profile image for framing or overall scale.`]
       : []);
     if (profiles.length) prompt += '\n\nCharacter profile bindings:\n' + profiles.join('\n');
-    const selection = edit ? await captureSelection(withGuide) : null;
-    if (selection) selection.blendEdges = edgeBlendEnabled;
-    const payload = selection ? {
+    if (!edit) {
+      setStage('Đang gửi yêu cầu đến Connector…');
+      progress.beginImage(0);
+      const bytes = await call({ type: 'image', prompt, aspectRatio: generation.ratio ?? undefined, model: modelId || null, effort: effort || null });
+      if (cancelRequested) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
+      setStage('Đang nhập ảnh vào Photoshop…');
+      const message = await importImage(bytes, null, generation);
+      const total = finished();
+      rememberRun(instruction, false, total);
+      return { text: '✓ Xong sau ' + clock(total) + ' · ' + message };
+    }
+
+    let selection;
+    const timing = { capture: 0, model: 0, import: 0 };
+    const captureStart = Date.now();
+    try {
+      selection = await captureSelection({ withGuide, context, maskAmount });
+      timing.capture = Date.now() - captureStart;
+    } catch (error) {
+      throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
+    }
+    selection.blend = {
+      ...blend,
+      soften: softenEdges
+        ? Math.min(24, Math.floor(Math.min(selection.selectionWidth, selection.selectionHeight) * 0.035)) : 0,
+    };
+    const payload = {
       source: selection.square.source,
       selectionGuide: selection.guide,
-      prompt: `Keep the crop square and preserve its pixel framing. Any flat gray padding bars are alignment guides: keep them in place and do not edit them. The selected area's center is about ${selection.x}% from the left and ${selection.y}% from the top. ${prompt}`,
-    } : { prompt, aspectRatio: generation.ratio ?? undefined };
-    const bytes = await call({ type: 'image', ...payload, model: modelId || null, effort: effort || null });
-    if (cancelRequested) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
-    byId('status').textContent = edit ? 'Đang nhập layer và mask…' : 'Đang nhập ảnh vào Photoshop…';
-    return await importImage(bytes, selection, generation);
+      prompt: editPrompt(selection, prompt, shadow),
+    };
+    const layerIds = [];
+    let message = '';
+    let stopped = '';
+    for (let index = 0; index < variantCount; index++) {
+      if (variantCount > 1) byId('job-title').textContent = title + ' · ' + (index + 1) + '/' + variantCount;
+      setStage('Đang gửi yêu cầu đến Connector…');
+      progress.beginImage(index);
+      let bytes;
+      const callStart = Date.now();
+      try {
+        bytes = await call({ type: 'image', ...payload, model: modelId || null, effort: effort || null });
+        timing.model += Date.now() - callStart;
+      } catch (error) {
+        if (!layerIds.length) throw error;
+        stopped = ' Dừng ở biến thể ' + (index + 1) + ': ' + errorMessage(error);
+        break;
+      }
+      if (cancelRequested) {
+        stopped = layerIds.length ? ' Đã hủy các biến thể còn lại.' : '';
+        break;
+      }
+      setStage('Đang khớp màu và đặt layer…');
+      const importStart = Date.now();
+      const result = await importImage(bytes, selection, {
+        layerName: variantCount > 1 ? 'InpaintKit · Biến thể ' + (index + 1) : undefined,
+      });
+      timing.import += Date.now() - importStart;
+      timing.steps = result.timings;
+      layerIds.push(result.layerId);
+      message = result.message;
+    }
+    if (!layerIds.length) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
+    if (layerIds.length > 1) {
+      await groupVariants(selection.id, layerIds);
+      message = 'Đã thêm ' + layerIds.length + ' biến thể vào group "InpaintKit · Biến thể"; bật từng layer để so sánh. ' + message;
+    }
+    const total = finished();
+    rememberRun(instruction, true, total);
+    const seconds = value => (value / 1000).toFixed(1) + ' s';
+    const crop = selection.crop;
+    console.log('[TTPQ AI Studio] Thời gian', {
+      crop: (crop.right - crop.left) + 'x' + (crop.bottom - crop.top), variants: layerIds.length,
+      capture: timing.capture, model: timing.model, import: timing.import, lastImportSteps: timing.steps,
+    });
+    setQuickAction('');
+    const headline = layerIds.length > 1 ? 'Đã thêm ' + layerIds.length + ' biến thể vào group.' : 'Đã thêm layer có mask.';
+    return {
+      text: '✓ Xong sau ' + clock(total) + ' · ' + headline + (stopped ? ' ⚠ Có biến thể lỗi.' : ''),
+      details: message + stopped + '\n⏱ Đọc vùng chọn ' + seconds(timing.capture) + ' · GPT Image ' + seconds(timing.model) +
+        (layerIds.length > 1 ? ' (' + layerIds.length + ' lượt)' : '') + ' · Khớp màu và ghép ' + seconds(timing.import) +
+        '\nVùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' + Math.round(context * 100) +
+        '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px' + (quick ? ' · ' + quick.label : ''),
+    };
   } finally {
-    clearInterval(timer);
+    progress.stop();
     jobState.hidden = true;
     jobState.style.display = 'none';
     actions.hidden = false;
     actions.style.display = 'flex';
   }
+}
+
+const historyKey = 'ttpq.history.v1';
+const historyLimit = 8;
+
+function loadHistory() {
+  try {
+    const items = JSON.parse(localStorage.getItem(historyKey) ?? '[]');
+    return Array.isArray(items) ? items.filter(item => typeof item?.prompt === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRun(prompt, edit, duration) {
+  const items = loadHistory().filter(item => item.prompt !== prompt || item.edit !== edit);
+  items.unshift({ prompt, edit, time: Date.now(), duration });
+  localStorage.setItem(historyKey, JSON.stringify(items.slice(0, historyLimit)));
+  renderHistory();
+}
+
+let historyExpanded = false;
+
+function renderHistory() {
+  const list = byId('recent-prompts');
+  list.textContent = '';
+  const items = loadHistory().filter(item => item.edit === editMode);
+  const shown = historyExpanded ? items : items.slice(0, 3);
+  for (const item of shown) {
+    const button = document.createElement('sp-action-button');
+    button.setAttribute('class', 'recent-chip');
+    button.setAttribute('quiet', '');
+    const short = item.prompt.length > 42 ? item.prompt.slice(0, 42) + '…' : item.prompt;
+    const took = Number.isFinite(item.duration) ? clock(item.duration) + ' · ' : '';
+    button.textContent = '↻ ' + took + short;
+    const when = new Date(item.time);
+    const stamp = String(when.getHours()).padStart(2, '0') + ':' + String(when.getMinutes()).padStart(2, '0');
+    button.setAttribute('title', stamp + ' · Dùng lại: ' + item.prompt);
+    button.disabled = busy;
+    button.addEventListener('click', () => {
+      if (busy) return;
+      byId('prompt').value = item.prompt;
+      byId('prompt').focus?.();
+    });
+    list.appendChild(button);
+  }
+  if (items.length > 3) {
+    const more = document.createElement('sp-action-button');
+    more.setAttribute('class', 'recent-chip');
+    more.setAttribute('quiet', '');
+    more.textContent = historyExpanded ? 'Thu gọn' : 'Thêm ' + (items.length - 3) + '…';
+    more.addEventListener('click', () => { historyExpanded = !historyExpanded; renderHistory(); });
+    list.appendChild(more);
+  }
+  byId('history-clear').disabled = busy || !loadHistory().length;
+}
+
+function placeMask(region, { data, bounds, width, height }, fill) {
+  const regionWidth = region.right - region.left;
+  const output = new Uint8Array(regionWidth * (region.bottom - region.top)).fill(fill);
+  const left = Math.max(region.left, bounds.left);
+  const top = Math.max(region.top, bounds.top);
+  const right = Math.min(region.right, bounds.left + width);
+  const bottom = Math.min(region.bottom, bounds.top + height);
+  for (let y = top; y < bottom; y++) {
+    const start = (y - bounds.top) * width + left - bounds.left;
+    output.set(data.subarray(start, start + right - left), (y - region.top) * regionWidth + left - region.left);
+  }
+  return output;
+}
+
+const matchLayerName = 'InpaintKit · Khớp màu';
+
+async function recolorActiveLayer() {
+  return core.executeAsModal(async context => {
+    if (!app.documents.length) throw new Error('Mở tài liệu có layer kết quả.');
+    const doc = app.activeDocument;
+    if (doc.mode !== constants.DocumentMode.RGB || doc.bitsPerChannel !== constants.BitsPerChannelType.EIGHT) {
+      throw new Error('Hòa màu lại hỗ trợ tài liệu RGB 8 bit.');
+    }
+    const [layer] = doc.activeLayers;
+    if (!layer || layer.kind !== constants.LayerKind.PIXEL) {
+      throw new Error('Chọn một layer pixel có layer mask, ví dụ layer kết quả InpaintKit.');
+    }
+    const own = await imaging.getPixels({
+      documentID: doc.id, layerID: layer.id, colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
+    });
+    let maskImage;
+    let below;
+    const history = await context.hostControl.suspendHistory({ documentID: doc.id, name: 'InpaintKit: Hòa màu lại' });
+    let commit = false;
+    try {
+      const region = {
+        left: Math.max(0, Math.round(own.sourceBounds.left)), top: Math.max(0, Math.round(own.sourceBounds.top)),
+        right: Math.min(doc.width, Math.round(own.sourceBounds.right)),
+        bottom: Math.min(doc.height, Math.round(own.sourceBounds.bottom)),
+      };
+      const width = own.imageData.width;
+      const height = own.imageData.height;
+      if (width !== region.right - region.left || height !== region.bottom - region.top || width < 16 || height < 16) {
+        throw new Error('Layer quá nhỏ hoặc nằm ngoài canvas.');
+      }
+      try {
+        maskImage = await imaging.getLayerMask({ documentID: doc.id, layerID: layer.id, sourceBounds: region });
+      } catch {
+        throw new Error('Layer đang chọn chưa có layer mask.');
+      }
+      const coverage = placeMask(region, {
+        data: new Uint8Array(await maskImage.imageData.getData()), bounds: maskImage.sourceBounds,
+        width: maskImage.imageData.width, height: maskImage.imageData.height,
+      }, 255);
+      const siblings = Array.from(layer.parent ? layer.parent.layers : doc.layers);
+      const above = siblings[siblings.findIndex(item => item.id === layer.id) - 1];
+      if (above?.name === matchLayerName && above.isClippingMask) await above.delete();
+      const visible = layer.visible;
+      layer.visible = false;
+      try {
+        below = await imaging.getPixels({
+          documentID: doc.id, sourceBounds: region, colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
+        });
+      } finally {
+        layer.visible = visible;
+      }
+      if (below.imageData.width !== width || below.imageData.height !== height) {
+        throw new Error('Không đọc được ảnh nền bên dưới layer.');
+      }
+      const layerPixels = new Uint8Array(await own.imageData.getData({ chunky: true }));
+      const basePixels = new Uint8Array(await below.imageData.getData({ chunky: true }));
+      const lc = own.imageData.components;
+      const bc = below.imageData.components;
+      const distance = chamferDistances(width, height, coverage, NONZERO, 4);
+      const usable = new Uint8Array(width * height);
+      let count = 0;
+      for (let index = 0; index < usable.length; index++) {
+        if (distance[index] > 9 && (lc !== 4 || layerPixels[index * 4 + 3] === 255)) {
+          usable[index] = 1;
+          count++;
+        }
+      }
+      const indices = colorMatch.sampleIndices(usable, count, 60000);
+      const fit = colorMatch.fitColor(layerPixels, lc, basePixels, bc, indices);
+      if (!fit) {
+        throw new Error('Không đủ pixel của layer nằm ngoài mask để đo màu. Chỉ layer tạo bằng bản này (giữ cả vùng cắt) mới hòa màu lại được.');
+      }
+      const { before, after } = colorMatch.lutError(layerPixels, lc, basePixels, bc, indices, fit.luts);
+      await action.batchPlay([{
+        _obj: 'select', _target: [{ _ref: 'layer', _id: layer.id }], makeVisible: false,
+        _options: { dialogOptions: 'dontDisplay' },
+      }], {});
+      const [response] = await action.batchPlay([{
+        _obj: 'make',
+        _target: [{ _ref: 'adjustmentLayer' }],
+        using: {
+          _obj: 'adjustmentLayer',
+          name: matchLayerName,
+          group: true,
+          type: {
+            _obj: 'curves',
+            presetKind: { _enum: 'presetKindType', _value: 'presetKindCustom' },
+            adjustment: fit.luts.map((lut, index) => ({
+              _obj: 'curvesAdjustment',
+              channel: { _ref: 'channel', _enum: 'channel', _value: ['red', 'green', 'blue'][index] },
+              curve: colorMatch.lutToCurve(lut).map(point => ({ _obj: 'paint', ...point })),
+            })),
+          },
+        },
+        _options: { dialogOptions: 'dontDisplay' },
+      }], {});
+      if (response?._obj === 'error') throw new Error(response.message || 'Photoshop không tạo được Curves.');
+      commit = true;
+      return 'Đã thêm Curves "' + matchLayerName + '" clip vào layer · lệch nền ' + before.toFixed(1) + ' → ' + after.toFixed(1) + '.';
+    } finally {
+      await context.hostControl.resumeHistory(history, commit);
+      own.imageData.dispose();
+      maskImage?.imageData.dispose();
+      below?.imageData.dispose();
+    }
+  }, { commandName: 'InpaintKit: Hòa màu lại' });
+}
+
+async function restoreSelection() {
+  return core.executeAsModal(async () => {
+    if (!app.documents.length) throw new Error('Mở tài liệu trước.');
+    const doc = app.activeDocument;
+    if (!Array.from(doc.channels).some(channel => channel.name === lastSelectionChannel)) {
+      throw new Error('Tài liệu này chưa có vùng chọn đã gửi trước đó.');
+    }
+    const [response] = await action.batchPlay([{
+      _obj: 'set',
+      _target: [{ _ref: 'channel', _property: 'selection' }],
+      to: { _ref: 'channel', _name: lastSelectionChannel },
+      _options: { dialogOptions: 'dontDisplay' },
+    }], {});
+    if (response?._obj === 'error') throw new Error(response.message || 'Không nạp được vùng chọn.');
+    return 'Đã nạp lại vùng chọn lần trước.';
+  }, { commandName: 'InpaintKit: Nạp vùng chọn cũ' });
 }
 
 function renderMenu(menuId, choices, selected) {
@@ -556,14 +1070,70 @@ function syncModelControls() {
   for (const button of effortButtons) button.disabled = busy || effortChoices.length < 2;
 }
 
+const effortNames = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'X-High', max: 'Max', ultra: 'Ultra' };
+const effortHints = {
+  none: 'Không suy luận thêm, nhanh nhất.', minimal: 'Suy luận tối thiểu, rất nhanh.', low: 'Nhanh, ít suy luận.',
+  medium: 'Cân bằng tốc độ và độ kỹ.', high: 'Kỹ hơn, chậm hơn.', xhigh: 'Rất kỹ, chậm.', max: 'Kỹ nhất, chậm nhất.',
+  ultra: 'Kỹ nhất, chậm nhất.',
+};
+
 function effortLabel(value) {
-  return value ? value.charAt(0).toUpperCase() + value.slice(1) : '';
+  if (!value) return '';
+  return effortNames[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+// A row of selectable chips with a clear selected state (sp-action-button barely shows one in UXP).
+// Each chip keeps a writable .disabled so run() can lock it like a Spectrum button.
+function segmentedControl(group, choices, selected, onSelect, { check = true } = {}) {
+  group.textContent = '';
+  let current = selected;
+  const nodes = [];
+  const paint = () => nodes.forEach((node, index) => {
+    const on = choices[index].id === current;
+    node.setAttribute('class', 'seg' + (on ? ' is-selected' : '') + (node.disabled ? ' is-disabled' : ''));
+    node.setAttribute('aria-checked', String(on));
+    node.textContent = (on && check ? '✓ ' : '') + choices[index].label;
+  });
+  choices.forEach((choice, index) => {
+    const node = document.createElement('div');
+    node.setAttribute('role', 'radio');
+    node.setAttribute('tabindex', '0');
+    if (choice.title) node.setAttribute('title', choice.title);
+    let disabled = false;
+    Object.defineProperty(node, 'disabled', {
+      get: () => disabled,
+      set: value => {
+        disabled = Boolean(value);
+        node.setAttribute('aria-disabled', String(disabled));
+        node.setAttribute('tabindex', disabled ? '-1' : '0');
+        paint();
+      },
+    });
+    const pick = () => {
+      if (disabled || busy || choice.id === current) return;
+      current = choice.id;
+      paint();
+      onSelect(choice.id);
+    };
+    node.addEventListener('click', pick);
+    node.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(); return; }
+      const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+      if (!step) return;
+      event.preventDefault();
+      nodes[(index + step + nodes.length) % nodes.length].focus?.();
+    });
+    nodes.push(node);
+    group.appendChild(node);
+  });
+  paint();
+  return nodes;
 }
 
 function updateConfigSummary() {
   const model = models.find(item => item.id === modelId);
   const summary = (model?.label || model?.id || 'Model mặc định') + ' · ' + (effortLabel(effort) || 'Auto');
-  byId('config-summary').textContent = summary;
+  byId('config-summary').textContent = summary + ' · Cài đặt ›';
   byId('config-summary').setAttribute('title', summary);
 }
 
@@ -575,33 +1145,31 @@ function renderEfforts(preferred) {
   ];
   effort = effortChoices.some(choice => choice.id === preferred) ? preferred : '';
   const group = byId('effort-buttons');
-  group.textContent = '';
-  effortButtons = model ? effortChoices.map(choice => {
-    const button = document.createElement('sp-action-button');
-    button.textContent = choice.name;
-    button.setAttribute('aria-pressed', String(choice.id === effort));
-    if (!choice.id && model.defaultEffort) button.setAttribute('title', 'Mặc định: ' + effortLabel(model.defaultEffort));
-    button.addEventListener('click', () => {
-      if (busy || button.disabled) return;
-      effort = choice.id;
-      localStorage.setItem(modelKey, modelId);
-      localStorage.setItem(effortKey, effort);
-      updateConfigSummary();
-      for (const [index, item] of effortButtons.entries()) {
-        item.setAttribute('aria-pressed', String(effortChoices[index].id === effort));
-      }
-    });
-    group.appendChild(button);
-    return button;
+  const autoHint = model?.defaultEffort ? 'Mức mặc định của model: ' + effortLabel(model.defaultEffort) + '.' : 'Mức mặc định của model.';
+  const showEffort = () => {
+    byId('effort-value').textContent = effortLabel(effort) || 'Auto';
+    byId('effort-hint').textContent = effort ? effortHints[effort] ?? '' : autoHint;
+  };
+  effortButtons = model ? segmentedControl(group, effortChoices.map(choice => ({
+    id: choice.id, label: choice.name,
+    title: choice.id ? effortHints[choice.id] : autoHint,
+  })), effort, value => {
+    effort = value;
+    localStorage.setItem(modelKey, modelId);
+    localStorage.setItem(effortKey, effort);
+    updateConfigSummary();
+    showEffort();
   }) : [];
-  byId('effort-label').hidden = !model;
+  if (!model) group.textContent = '';
+  byId('effort-field').hidden = !model;
+  showEffort();
   updateConfigSummary();
   syncModelControls();
 }
 
 function syncReferenceControls() {
   const disabled = busy || references.length >= referenceLimit;
-  for (const id of ['reference-source-toggle', 'add-reference', 'add-document-reference',
+  for (const id of ['add-selection-reference', 'add-reference', 'add-document-reference',
     'add-layer-reference']) {
     byId(id).disabled = disabled;
   }
@@ -717,83 +1285,778 @@ function setMode(edit) {
   byId('generate-tab').setAttribute('class', edit ? 'mode-tab' : 'mode-tab mode-tab-active');
   byId('edit').textContent = edit ? '✓ Sửa vùng chọn' : 'Sửa vùng chọn';
   byId('generate').textContent = edit ? 'Tạo ảnh' : '✓ Tạo ảnh';
-  byId('submit').textContent = edit ? 'Sửa vùng chọn' : 'Tạo ảnh mới';
   byId('prompt-label').textContent = edit ? 'Mô tả chỉnh sửa' : 'Mô tả ảnh';
   byId('prompt').placeholder = edit
     ? 'Ví dụ: Đổi chiếc cốc bên trái sang xanh cobalt'
     : 'Ví dụ: Một khung truyện trong sân chùa lúc bình minh';
-  byId('mode-note').textContent = edit
-    ? 'Gửi vùng chọn trong ảnh đang mở. Kết quả nằm trên layer có mask.'
-    : 'Không gửi ảnh trong tài liệu đang mở.';
-  byId('edge-controls').hidden = !edit;
+  byId('context-card').hidden = !edit;
+  byId('variant-row').hidden = !edit;
+  byId('quick-actions').hidden = !edit;
   byId('generation-controls').hidden = edit;
+  if (!edit) setQuickAction('');
+  historyExpanded = false;
+  renderHistory();
+  updateSubmitLabel();
+  refreshSelectionSize();
 }
 
-async function checkConnection(session) {
-  const { auth, plan, models: catalog, maxReferences: limit, imageGuidance: guidance } = await call({ type: 'status' }, session);
+// ---- Connector, account and Codex ----
+let account = null;
+let accountTools = false;
+let checkedSession;
+let loginState = null;
+let codexInfo = null;
+let codexStage = '';
+let codexError = '';
+let connectorState = 'searching';
+
+function applyStatus(reply, session) {
+  const { auth, models: catalog, maxReferences: limit, imageGuidance: guidance } = reply;
   imageGuidance = auth === 'chatgpt' && guidance === true;
   loadModels(catalog);
   maxReferences = auth === 'chatgpt' ? (limit ?? 0) : 0;
-  byId('connection-dot').setAttribute('data-connected', String(auth === 'chatgpt'));
+  account = {
+    auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
+    limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
+    connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
+  };
+  accountTools = reply.accountTools === true;
+  connectorState = 'ready';
+  checkedSession = session.name;
   connectedSession = auth === 'chatgpt' ? session.name : undefined;
   renderReferences();
-  byId('connection').textContent = auth === 'chatgpt'
-    ? 'GPT Image · ChatGPT' + (plan ? ' ' + plan : '')
-    : 'GPT Image · Chưa đăng nhập';
-  if (auth === 'chatgpt' && !Array.isArray(catalog)) {
+  updateHeader();
+  renderAccount();
+  renderCodex();
+  renderVersion();
+}
+
+async function checkConnection(session) {
+  const reply = await call({ type: 'status' }, session);
+  applyStatus(reply, session);
+  if (reply.auth === 'chatgpt' && !Array.isArray(reply.models)) {
     return 'Connector đang dùng bản cũ. Khởi động lại Connector để chọn model và effort.';
   }
-  return auth === 'chatgpt' ? '' : 'Chạy probe.mjs login để đăng nhập ChatGPT.';
+  if (reply.auth === 'chatgpt') {
+    return connectorOutdated()
+      ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
+      : '';
+  }
+  return accountTools
+    ? { text: 'Chưa đăng nhập ChatGPT.', action: { label: 'Đăng nhập', onClick: () => startLogin('browser') } }
+    : 'Connector bản cũ chưa hỗ trợ đăng nhập trong panel. Cập nhật Connector, hoặc chạy probe.mjs login.';
+}
+
+function planLabel(plan) {
+  if (!plan || plan === 'unknown') return 'ChatGPT';
+  return 'ChatGPT ' + plan.charAt(0).toUpperCase() + plan.slice(1).replace(/_/g, ' ');
+}
+
+function updateHeader() {
+  const label = byId('connection');
+  const action = byId('connect');
+  const signedIn = account?.auth === 'chatgpt';
+  let text;
+  let next = '';
+  if (connectorState === 'searching') text = 'GPT Image · Đang tìm Connector…';
+  else if (connectorState === 'no-folder') { text = 'GPT Image · Chưa tìm thấy Connector'; next = 'Kết nối'; }
+  else if (connectorState === 'no-session') { text = 'GPT Image · Connector chưa chạy'; next = 'Mở Connector'; }
+  else if (!signedIn) { text = 'GPT Image · Chưa đăng nhập'; next = accountTools ? 'Đăng nhập' : ''; }
+  else text = 'GPT Image · ' + planLabel(account.plan);
+  label.textContent = text;
+  byId('connection-dot').setAttribute('data-connected', String(connectorState === 'ready' && signedIn));
+  action.textContent = next;
+  action.hidden = !next;
+  action.style.display = next ? '' : 'none';
+}
+
+async function useConnectionFolder(folder) {
+  bridge = folder;
+  try {
+    localStorage.setItem(connectionKey, await localFileSystem.createPersistentToken(folder));
+  } catch {
+    // Full access can reopen the default folder without a token.
+  }
+}
+
+// The Connector writes to ~/TTPQ AI Studio Connection unless told otherwise; with full file
+// access the panel opens it without asking the user to find it.
+async function findDefaultFolder() {
+  try {
+    const home = require('os').homedir();
+    if (!home) return null;
+    const path = home.replace(/\\/g, '/').replace(/\/$/, '') + '/TTPQ AI Studio Connection';
+    const entry = await localFileSystem.getEntryWithUrl('file:' + (path.startsWith('/') ? '' : '/') + path);
+    if (!entry?.isFolder) return null;
+    await entry.getEntries();
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+async function chooseConnectionFolder() {
+  if (busy) return;
+  await run(async () => {
+    const folder = await localFileSystem.getFolder();
+    if (!folder) return 'Chưa chọn thư mục kết nối.';
+    const previous = bridge;
+    bridge = folder;
+    let session;
+    try {
+      session = await findSession();
+    } catch (error) {
+      const empty = !(await folder.getEntries()).some(entry => entry.name === 'connector.json' || /^session-/i.test(entry.name));
+      if (empty) {
+        bridge = previous;
+        throw new Error('Chọn thư mục TTPQ AI Studio Connection mà Connector in ra, không chọn thư mục session-… bên trong.');
+      }
+    }
+    await useConnectionFolder(folder);
+    if (!session) {
+      connectorState = 'no-session';
+      updateHeader();
+      return { text: 'Đã nhận thư mục. Connector chưa chạy.', action: { label: 'Mở Connector', onClick: openConnector } };
+    }
+    return checkConnection(session);
+  });
+}
+
+async function readConnectorInfo() {
+  try {
+    const file = await bridge.getEntry('connector.json');
+    return JSON.parse(await file.read());
+  } catch {
+    return null;
+  }
+}
+
+async function waitForSession(previousName, timeoutMs) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    try {
+      const session = await findSession();
+      if (session.name !== previousName) return session;
+    } catch {
+      // Not up yet.
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  return null;
+}
+
+async function openConnector() {
+  if (busy) return;
+  await run(async () => {
+    if (!bridge) {
+      const folder = await findDefaultFolder();
+      if (folder) await useConnectionFolder(folder);
+    }
+    if (!bridge) throw new Error('Chưa từng chạy Connector trên máy này. Mở TTPQ Connector (shortcut trên Desktop hoặc trong thư mục cài) một lần.');
+    const info = await readConnectorInfo();
+    const target = info?.macApp || info?.windowsLauncher;
+    if (!target) throw new Error('Chưa biết Connector nằm ở đâu. Mở TTPQ Connector bằng shortcut một lần; lần sau panel tự mở được.');
+    const failure = await shell.openPath(target, 'Mở TTPQ Connector để kết nối Photoshop với ChatGPT');
+    if (failure) throw new Error('Không mở được Connector: ' + failure);
+    showStatus('Đang mở Connector… lần đầu có thể mất 1–2 phút để tải Codex.');
+    const session = await waitForSession(undefined, 180_000);
+    if (!session) throw new Error('Connector chưa sẵn sàng sau 3 phút. Xem connector.log trong thư mục kết nối.');
+    return checkConnection(session);
+  });
+}
+
+function connectAction() {
+  if (connectorState === 'no-folder') return chooseConnectionFolder();
+  if (connectorState === 'no-session') return openConnector();
+  return startLogin('browser');
+}
+
+// ---- Sign-in ----
+async function openLink(url) {
+  if (!url) return false;
+  try {
+    const failure = await shell.openExternal(url, 'Mở trang đăng nhập ChatGPT trong trình duyệt');
+    return !failure;
+  } catch {
+    return false;
+  }
+}
+
+async function copyText(text, done) {
+  try {
+    await navigator.clipboard.setContent({ 'text/plain': text });
+    showStatus(done);
+  } catch {
+    try {
+      await navigator.clipboard.writeText(text);
+      showStatus(done);
+    } catch {
+      showStatus('Không sao chép được. Hãy chọn và sao chép thủ công.');
+    }
+  }
+}
+
+async function startLogin(method) {
+  showSettings(true);
+  if (busy) return;
+  await run(async () => {
+    const session = await findSession();
+    if (checkedSession !== session.name) await checkConnection(session);
+    if (!accountTools) throw new Error('Connector đang chạy bản cũ chưa hỗ trợ đăng nhập trong panel. Dừng rồi mở lại Connector bản mới.');
+    loginState = { method, startedAt: Date.now(), info: null, opened: false };
+    renderAccount();
+    const timer = setInterval(renderLoginWait, 1000);
+    try {
+      const reply = await call({ type: 'login', method }, session, {
+        onPoll: async (names, job) => {
+          if (!loginState || loginState.info || !names.has('login.json')) return;
+          loginState.info = JSON.parse(await (await job.getEntry('login.json')).read());
+          renderAccount();
+          const url = method === 'device' ? loginState.info.verificationUrl : loginState.info.authUrl;
+          loginState.opened = await openLink(url);
+          renderAccount();
+        },
+      });
+      if (cancelRequested) return 'Đã hủy đăng nhập.';
+      loginState = null;
+      applyStatus(reply, session);
+      return reply.auth === 'chatgpt'
+        ? '✓ Đã đăng nhập ' + (reply.email || 'ChatGPT') + '.'
+        : 'Chưa đăng nhập được ChatGPT.';
+    } catch (error) {
+      if (cancelRequested) return 'Đã hủy đăng nhập.';
+      throw error;
+    } finally {
+      clearInterval(timer);
+      loginState = null;
+      renderAccount();
+    }
+  });
+}
+
+async function signOut(thenSignIn) {
+  if (busy) return;
+  await run(async () => {
+    const session = await findSession();
+    const reply = await call({ type: 'logout' }, session);
+    applyStatus(reply, session);
+    return 'Đã đăng xuất ChatGPT.';
+  });
+  if (thenSignIn && account?.auth !== 'chatgpt') await startLogin('browser');
+}
+
+async function requestCancel() {
+  try {
+    if (activeJob) {
+      const job = activeJob;
+      cancelRequested = true;
+      byId('cancel').disabled = true;
+      setStage('Đang yêu cầu hủy…');
+      const marker = await job.createFile('cancel', { overwrite: true });
+      await marker.write('cancel');
+    }
+  } catch (error) {
+    if (activeJob) {
+      cancelRequested = false;
+      byId('cancel').disabled = false;
+      showStatus(error.message);
+    }
+  }
+}
+
+// ---- Settings cards ----
+function el(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value === false || value == null) continue;
+    node.setAttribute(key, value === true ? '' : String(value));
+  }
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue;
+    node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+function cardButton(label, onClick, options = {}) {
+  const filled = options.cta || options.secondary;
+  const node = el(filled ? 'sp-button' : 'sp-action-button', {
+    variant: options.cta ? 'cta' : options.secondary ? 'secondary' : null,
+    size: filled ? 's' : null,
+    quiet: !filled || null, title: options.title,
+  }, label);
+  node.addEventListener('click', () => { if (!node.disabled) onClick(); });
+  node.disabled = Boolean(options.disabled);
+  return node;
+}
+
+function formatReset(ms) {
+  if (!ms) return '';
+  const date = new Date(ms);
+  const time = String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+  if (date.toDateString() === new Date().toDateString()) return time;
+  return time + ' ' + String(date.getDate()).padStart(2, '0') + '/' + String(date.getMonth() + 1).padStart(2, '0');
+}
+
+function windowLabel(minutes) {
+  if (!minutes) return 'Hạn mức';
+  if (minutes % 1440 === 0) return 'Hạn mức ' + (minutes / 1440) + ' ngày';
+  if (minutes % 60 === 0) return 'Hạn mức ' + (minutes / 60) + ' giờ';
+  return 'Hạn mức ' + minutes + ' phút';
+}
+
+function renderLimits(limits) {
+  if (!limits?.windows?.length) return [];
+  return limits.windows.map(window => {
+    const used = Math.max(0, Math.min(100, Math.round(window.usedPercent ?? 0)));
+    return el('div', { class: 'limit' },
+      el('div', { class: 'limit-head' },
+        el('span', {}, windowLabel(window.windowMinutes) + ' · đã dùng ' + used + '%'),
+        el('span', {}, window.resetsAt ? 'đặt lại ' + formatReset(window.resetsAt) : '')),
+      el('div', { class: 'limit-track' },
+        el('div', { class: 'limit-fill' + (used >= 100 ? ' full' : used >= 80 ? ' high' : ''), style: 'width: ' + used + '%' })));
+  });
+}
+
+function renderLoginWait() {
+  const wait = byId('login-wait');
+  if (!wait || !loginState) return;
+  const seconds = Math.floor((Date.now() - loginState.startedAt) / 1000);
+  wait.textContent = (loginState.info ? 'Đang chờ xác nhận trên trình duyệt… ' : 'Đang chuẩn bị đăng nhập… ') +
+    Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function renderAccount() {
+  const card = byId('account-card');
+  card.textContent = '';
+  if (loginState) {
+    const info = loginState.info;
+    const device = loginState.method === 'device';
+    card.appendChild(el('span', { class: 'card-title' }, device ? 'Đăng nhập bằng mã thiết bị' : 'Đăng nhập ChatGPT'));
+    if (!info) {
+      card.appendChild(el('span', { class: 'card-sub' }, 'Connector đang chuẩn bị phiên đăng nhập…'));
+    } else if (device) {
+      card.appendChild(el('span', { class: 'card-sub' }, 'Mở trang dưới đây, đăng nhập ChatGPT rồi nhập mã:'));
+      card.appendChild(el('div', { class: 'login-code', title: 'Mã xác minh' }, info.userCode ?? ''));
+      card.appendChild(el('span', { class: 'login-link' }, (info.verificationUrl ?? '').replace(/^https?:\/\//, '')));
+      card.appendChild(el('div', { class: 'card-actions' },
+        cardButton('Mở trang', () => openLink(info.verificationUrl), { cta: true }),
+        cardButton('Sao chép mã', () => copyText(info.userCode, 'Đã sao chép mã.')),
+        cardButton('Sao chép link', () => copyText(info.verificationUrl, 'Đã sao chép link.'))));
+    } else {
+      card.appendChild(el('span', { class: 'card-sub' }, loginState.opened
+        ? 'Trình duyệt đã mở trang đăng nhập. Đăng nhập xong, panel tự kết nối.'
+        : 'Không tự mở được trình duyệt. Bấm Mở trang, hoặc sao chép link vào trình duyệt trên máy này.'));
+      card.appendChild(el('div', { class: 'card-actions' },
+        cardButton('Mở trang', () => openLink(info.authUrl), { cta: !loginState.opened, secondary: loginState.opened }),
+        cardButton('Sao chép link', () => copyText(info.authUrl, 'Đã sao chép link đăng nhập. Không chia sẻ link này.'))));
+    }
+    card.appendChild(el('span', { id: 'login-wait', class: 'login-wait' }));
+    card.appendChild(el('div', { class: 'card-actions' }, cardButton('Hủy', requestCancel)));
+    if (!device && info) {
+      card.appendChild(el('span', { class: 'card-note' },
+        'Trình duyệt báo lỗi hoặc không quay lại được? Hủy rồi chọn “Dùng mã thiết bị”.'));
+    }
+    renderLoginWait();
+    return;
+  }
+  if (connectorState !== 'ready') {
+    card.appendChild(el('span', { class: 'card-title' }, 'Tài khoản ChatGPT'));
+    card.appendChild(el('span', { class: 'card-sub' }, connectorState === 'searching' ? 'Đang tìm Connector…'
+      : 'Cần Connector đang chạy để đăng nhập và tạo ảnh.'));
+    if (connectorState !== 'searching') {
+      card.appendChild(el('div', { class: 'card-actions' }, connectorState === 'no-folder'
+        ? cardButton('Chọn thư mục kết nối', chooseConnectionFolder, { cta: true, disabled: busy })
+        : cardButton('Mở Connector', openConnector, { cta: true, disabled: busy })));
+    }
+    return;
+  }
+  if (account?.auth !== 'chatgpt') {
+    card.appendChild(el('span', { class: 'card-title' }, 'Đăng nhập ChatGPT'));
+    card.appendChild(el('span', { class: 'card-sub' }, 'Dùng GPT Image bằng tài khoản ChatGPT, không cần API key. Phiên đăng nhập lưu trên máy này.'));
+    if (!accountTools) {
+      card.appendChild(el('span', { class: 'card-note warn' }, 'Connector đang chạy bản cũ. Dừng rồi mở lại Connector để đăng nhập ngay trong panel.'));
+      return;
+    }
+    card.appendChild(el('div', { class: 'card-actions' },
+      cardButton('Đăng nhập bằng trình duyệt', () => startLogin('browser'), { cta: true, disabled: busy }),
+      cardButton('Dùng mã thiết bị', () => startLogin('device'), { disabled: busy,
+        title: 'Dùng khi trình duyệt không quay lại được Connector' })));
+    return;
+  }
+  const name = account.email || planLabel(account.plan);
+  card.appendChild(el('div', { class: 'account-head' },
+    el('div', { class: 'account-avatar', 'aria-hidden': 'true' }, name.charAt(0).toUpperCase()),
+    el('div', { class: 'account-text' },
+      el('span', { class: 'account-email', title: name }, name),
+      el('span', { class: 'card-sub' }, 'Đã đăng nhập · ' + planLabel(account.plan) + (account.workspace ? ' · ' + account.workspace : '')))));
+  for (const row of renderLimits(account.limits)) card.appendChild(row);
+  if (account.limits?.allowed === false) {
+    card.appendChild(el('span', { class: 'card-note warn' }, 'Đã hết hạn mức Codex. Chờ tới giờ đặt lại để tạo ảnh tiếp.'));
+  }
+  card.appendChild(el('div', { class: 'card-actions' },
+    cardButton('Làm mới', refreshAccount, { disabled: busy }),
+    cardButton('Đổi tài khoản', () => signOut(true), { disabled: busy }),
+    cardButton('Đăng xuất', () => signOut(false), { disabled: busy })));
+}
+
+async function refreshAccount() {
+  if (busy) return;
+  await run(async () => checkConnection(await findSession()));
+}
+
+function renderCodex() {
+  const card = byId('codex-card');
+  card.textContent = '';
+  card.appendChild(el('span', { class: 'card-title' }, 'Connector & Codex'));
+  const connectorText = { searching: 'Đang tìm…', 'no-folder': 'Chưa tìm thấy', 'no-session': 'Chưa chạy', ready: 'Đang chạy' }[connectorState];
+  card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Connector'),
+    el('span', { class: 'kv-value' }, connectorText)));
+  if (connectorState !== 'ready') return;
+  const current = codexInfo?.current ?? account?.codexVersion;
+  if (!accountTools || !current) {
+    card.appendChild(el('span', { class: 'card-note warn' }, 'Connector bản cũ chưa hỗ trợ cập nhật Codex trong panel.'));
+    return;
+  }
+  const verified = codexInfo?.verified;
+  const badge = !verified ? null : current === verified ? el('span', { class: 'badge ok' }, 'đã kiểm chứng')
+    : el('span', { class: 'badge warn' }, 'chưa kiểm chứng');
+  card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Codex CLI'),
+    el('span', { class: 'kv-value' }, current, badge)));
+  const latest = codexInfo?.latest;
+  if (latest) {
+    card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Mới nhất'),
+      el('span', { class: 'kv-value' }, latest + (latest === current ? ' · đang dùng' : ''))));
+  }
+  if (codexStage) card.appendChild(el('span', { class: 'card-note' }, codexStage));
+  if (codexError) card.appendChild(el('span', { class: 'card-note error' }, codexError));
+  if (codexInfo?.checkError) card.appendChild(el('span', { class: 'card-note warn' }, codexInfo.checkError));
+  const actions = el('div', { class: 'card-actions' });
+  if (latest && latest !== current) {
+    if (codexInfo.latestSupported === false) {
+      card.appendChild(el('span', { class: 'card-note warn' },
+        'Codex ' + latest + ' cần Node ' + codexInfo.latestEngines + ', Connector đang chạy Node ' + codexInfo.node + '. Cài lại bộ cài mới để cập nhật.'));
+    } else {
+      actions.appendChild(cardButton('Cập nhật lên ' + latest, () => switchCodex('update', latest), { cta: true, disabled: busy }));
+    }
+  }
+  if (verified && verified !== current && verified !== latest) {
+    actions.appendChild(cardButton('Dùng bản kiểm chứng ' + verified, () => switchCodex('update', verified), { secondary: true, disabled: busy }));
+  }
+  if (codexInfo?.previous && codexInfo.previous !== current) {
+    actions.appendChild(cardButton('Quay lại ' + codexInfo.previous, () => switchCodex('rollback', codexInfo.previous), { disabled: busy }));
+  }
+  actions.appendChild(cardButton('Kiểm tra bản mới', () => loadCodexInfo(true), { disabled: busy }));
+  card.appendChild(actions);
+  if (latest && latest !== current && latest !== verified && codexInfo.latestSupported !== false) {
+    card.appendChild(el('span', { class: 'card-note' },
+      'Bản mới chưa được kiểm chứng với plugin. Connector tải về và chạy thử trước (không tốn lượt tạo ảnh); nếu lỗi vẫn giữ bản đang dùng. Có thể quay lại bản cũ bất cứ lúc nào.'));
+  }
+  if (codexInfo?.checkedAt) {
+    card.appendChild(el('span', { class: 'card-note' }, 'Kiểm tra lúc ' + formatReset(codexInfo.checkedAt) + ' · Node ' + codexInfo.node));
+  }
+}
+
+async function loadCodexInfo(force) {
+  if (busy || connectorState !== 'ready' || !accountTools) return;
+  await run(async () => {
+    codexError = '';
+    codexInfo = await call({ type: 'codex-info', force: Boolean(force) }, await findSession());
+    renderCodex();
+    renderVersion();
+    return force ? (codexInfo.checkError || 'Đã kiểm tra phiên bản Codex.') : '';
+  });
+}
+
+async function switchCodex(kind, version) {
+  if (busy) return;
+  await run(async () => {
+    const session = await findSession();
+    const before = codexInfo?.current ?? account?.codexVersion ?? '';
+    codexError = '';
+    codexStage = 'Đang tải và chạy thử Codex ' + version + '… (có thể mất vài phút)';
+    renderCodex();
+    renderVersion();
+    try {
+      const reply = await call(kind === 'rollback' ? { type: 'codex-rollback' } : { type: 'codex-update', version }, session, {
+        onPoll: names => {
+          const stage = names.has('restarting') ? 'Chạy thử đạt. Đang khởi động lại Connector…' : codexStage;
+          if (stage !== codexStage) { codexStage = stage; renderCodex(); }
+        },
+      });
+      if (cancelRequested) return 'Đã hủy. Vẫn dùng Codex ' + before + '.';
+      codexStage = 'Đang chờ Connector mới khởi động…';
+      renderCodex();
+    renderVersion();
+      const next = await waitForSession(session.name, 180_000);
+      if (!next) throw new Error('Connector chưa khởi động lại sau 3 phút. Mở lại TTPQ Connector; Codex ' + reply.version + ' đã được chọn.');
+      await checkConnection(next);
+      codexInfo = await call({ type: 'codex-info' }, next);
+      return '✓ Đã chuyển sang Codex ' + reply.version + '.';
+    } catch (error) {
+      if (cancelRequested) return 'Đã hủy. Vẫn dùng Codex ' + before + '.';
+      codexError = errorMessage(error);
+      throw error;
+    } finally {
+      codexStage = '';
+      renderCodex();
+    renderVersion();
+    }
+  });
+}
+
+// ---- Plugin / Connector versions and updates (GitHub Releases) ----
+const minConnectorVersion = '0.6.0';
+const releasesPage = 'https://github.com/hatbuiinho/inpaint-kit/releases';
+let appUpdateInfo = null;
+let appStage = '';
+let appError = '';
+
+function pluginVersion() {
+  try {
+    return require('uxp').versions?.plugin || '?';
+  } catch {
+    return '?';
+  }
+}
+
+function versionBelow(version, minimum) {
+  const parse = value => String(value ?? '0').split('-')[0].split('.').map(Number);
+  const [a, b] = [parse(version), parse(minimum)];
+  for (let index = 0; index < 3; index++) {
+    if ((a[index] || 0) !== (b[index] || 0)) return (a[index] || 0) < (b[index] || 0);
+  }
+  return false;
+}
+
+function connectorOutdated() {
+  return connectorState === 'ready' && (!account?.connectorVersion || versionBelow(account.connectorVersion, minConnectorVersion));
+}
+
+function renderVersion() {
+  const card = byId('version-card');
+  card.textContent = '';
+  card.appendChild(el('span', { class: 'card-title' }, 'Phiên bản'));
+  card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Plugin'),
+    el('span', { class: 'kv-value' }, pluginVersion())));
+  const connector = connectorState === 'ready' ? account?.connectorVersion || 'bản cũ' : '—';
+  card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Connector'),
+    el('span', { class: 'kv-value' }, connector, account?.installed === false ? el('span', { class: 'badge' }, 'mã nguồn') : null)));
+  const info = appUpdateInfo;
+  if (info?.latest) {
+    card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Mới nhất'),
+      el('span', { class: 'kv-value' }, info.latest, info.newer ? el('span', { class: 'badge ok' }, 'có bản mới') : ' · đang dùng')));
+  }
+  if (connectorOutdated()) {
+    card.appendChild(el('span', { class: 'card-note warn' },
+      'Connector cũ hơn plugin (cần ' + minConnectorVersion + '+). ' +
+      (account?.connectorVersion ? 'Bấm Cập nhật bên dưới.' : 'Tải bộ cài mới và chạy lại một lần.')));
+  }
+  if (appStage) card.appendChild(el('span', { class: 'card-note' }, appStage));
+  if (appError) card.appendChild(el('span', { class: 'card-note error' }, appError));
+  if (info?.checkError) card.appendChild(el('span', { class: 'card-note warn' }, info.checkError));
+  if (info?.newer && info.notes) {
+    const notes = info.notes.split('\n').filter(Boolean).slice(0, 6).join('\n');
+    card.appendChild(el('span', { class: 'card-note release-notes' }, notes));
+  }
+  if (info?.newer && info.blocker) card.appendChild(el('span', { class: 'card-note warn' }, info.blocker));
+  const actions = el('div', { class: 'card-actions' });
+  const canUpdate = connectorState === 'ready' && account?.connectorVersion;
+  if (info?.newer && !info.blocker && canUpdate) {
+    actions.appendChild(cardButton('Cập nhật lên ' + info.latest, () => updateApp('update'), { cta: true, disabled: busy }));
+  }
+  if (info?.newer || (connectorOutdated() && !account?.connectorVersion)) {
+    actions.appendChild(cardButton(info?.newer && !info.blocker && canUpdate ? 'Xem thay đổi' : 'Tải bộ cài mới',
+      () => openLink(info?.releaseUrl || releasesPage), { secondary: !(info?.newer && canUpdate && !info.blocker) }));
+  }
+  if (info?.previous && canUpdate) {
+    actions.appendChild(cardButton('Quay lại ' + info.previous, () => updateApp('rollback'), { disabled: busy }));
+  }
+  if (canUpdate) actions.appendChild(cardButton('Kiểm tra bản mới', () => loadAppInfo(true), { disabled: busy }));
+  actions.appendChild(cardButton('Sao chép chẩn đoán', copyDiagnostics, { disabled: busy }));
+  card.appendChild(actions);
+}
+
+async function loadAppInfo(force, announce) {
+  if (busy || connectorState !== 'ready' || !account?.connectorVersion) return;
+  await run(async () => {
+    appError = '';
+    appUpdateInfo = await call({ type: 'app-info', force: Boolean(force) }, await findSession());
+    renderVersion();
+    if (announce) {
+      return appUpdateInfo.newer
+        ? { text: 'Có bản TTPQ AI Studio ' + appUpdateInfo.latest + '.', action: { label: 'Xem', onClick: () => showSettings(true) } }
+        : '';
+    }
+    return force ? (appUpdateInfo.checkError || (appUpdateInfo.newer ? 'Có bản ' + appUpdateInfo.latest + '.' : 'Đang dùng bản mới nhất.')) : '';
+  });
+}
+
+async function updateApp(kind) {
+  if (busy) return;
+  await run(async () => {
+    const session = await findSession();
+    appError = '';
+    appStage = kind === 'rollback' ? 'Đang quay lại bản trước…' : 'Đang tải bản ' + appUpdateInfo.latest + '…';
+    renderVersion();
+    try {
+      const reply = await call({ type: kind === 'rollback' ? 'app-rollback' : 'app-update' }, session, {
+        onPoll: names => {
+          const stage = names.has('restarting') ? 'Đang khởi động lại Connector…'
+            : names.has('installing') ? 'Đang cài plugin và Connector…' : appStage;
+          if (stage !== appStage) { appStage = stage; renderVersion(); }
+        },
+      });
+      if (cancelRequested) return 'Đã hủy cập nhật.';
+      appStage = 'Đang chờ Connector mới khởi động…';
+      renderVersion();
+      const next = await waitForSession(session.name, 180_000);
+      if (next) {
+        await checkConnection(next);
+        appUpdateInfo = await call({ type: 'app-info' }, next);
+      }
+      const done = (kind === 'rollback' ? '✓ Đã quay lại bản ' : '✓ Đã cập nhật lên ') + reply.version + '. ';
+      if (!reply.pluginInstalled && reply.manualCcx) {
+        const path = reply.manualCcx;
+        return {
+          text: done + 'Bấm Cài plugin (hoặc nhấp đúp file .ccx trong Downloads), rồi khởi động lại Photoshop.',
+          action: { label: 'Cài plugin', onClick: async () => {
+            const failure = await shell.openPath(path, 'Mở file plugin để Creative Cloud cài đặt');
+            showStatus(failure ? 'Không mở được: ' + failure : 'Creative Cloud đang cài plugin. Khởi động lại Photoshop khi xong.');
+          } },
+        };
+      }
+      return done + 'Khởi động lại Photoshop để dùng plugin mới.' + (next ? '' : ' Connector chưa tự chạy lại; mở TTPQ Connector.');
+    } catch (error) {
+      if (cancelRequested) return 'Đã hủy cập nhật.';
+      appError = errorMessage(error);
+      throw error;
+    } finally {
+      appStage = '';
+      renderVersion();
+    }
+  });
+}
+
+async function copyDiagnostics() {
+  if (busy) return;
+  await run(async () => {
+    let connector = null;
+    if (connectorState === 'ready' && account?.connectorVersion) {
+      try {
+        connector = await call({ type: 'diagnostics' }, await findSession());
+      } catch (error) {
+        connector = { error: errorMessage(error) };
+      }
+    }
+    let host = '?';
+    let system = '?';
+    try { host = app.version; } catch { /* unknown */ }
+    try { const os = require('os'); system = os.platform() + ' ' + os.release() + ' ' + (os.arch?.() ?? ''); } catch { /* unknown */ }
+    const lines = [
+      'TTPQ AI Studio · chẩn đoán ' + new Date().toISOString(),
+      'Plugin: ' + pluginVersion() + ' · Photoshop: ' + host + ' · Hệ điều hành: ' + system,
+      'Connector: ' + ({ searching: 'đang tìm', 'no-folder': 'chưa tìm thấy thư mục', 'no-session': 'chưa chạy', ready: 'đang chạy' }[connectorState]) +
+        (account?.connectorVersion ? ' ' + account.connectorVersion : ''),
+      'Đăng nhập: ' + (account?.auth === 'chatgpt' ? planLabel(account.plan) : 'chưa'),
+    ];
+    if (connector?.error) lines.push('Lỗi đọc Connector: ' + connector.error);
+    else if (connector) {
+      lines.push('Codex: ' + connector.codex + ' · Node: ' + connector.node + ' · OS (Connector): ' + connector.os +
+        ' · Cài bằng bộ cài: ' + (connector.installed ? 'có' : 'không'));
+      lines.push('', '--- connector.log (60 dòng cuối) ---', connector.log || '(trống)');
+    }
+    const status = byId('status').textContent;
+    if (status) lines.splice(4, 0, 'Trạng thái panel: ' + status);
+    await copyText(lines.join('\n'), 'Đã sao chép chẩn đoán. Dán vào tin nhắn gửi người hỗ trợ.');
+    return 'Đã sao chép chẩn đoán. Dán vào tin nhắn gửi người hỗ trợ.';
+  });
 }
 
 async function refreshConnection() {
-  if (busy || !bridge) return;
+  if (busy) return;
+  if (!bridge) {
+    const folder = await findDefaultFolder();
+    if (!folder || busy || bridge) return;
+    await useConnectionFolder(folder);
+  }
   const folder = bridge;
   try {
     const session = await findSession();
     if (busy || bridge !== folder) return;
-    if (connectedSession !== session.name) {
-      await run(() => checkConnection(session));
-    }
+    if (checkedSession !== session.name) await run(() => checkConnection(session));
   } catch {
     if (busy || bridge !== folder) return;
+    const changed = connectorState !== 'no-session';
+    connectorState = 'no-session';
+    checkedSession = undefined;
     connectedSession = undefined;
-    byId('connection-dot').setAttribute('data-connected', 'false');
     maxReferences = 0;
-    renderReferences();
-    byId('connection').textContent = 'GPT Image · Chưa kết nối Connector';
+    if (changed) {
+      renderReferences();
+      updateHeader();
+      renderAccount();
+      renderCodex();
+    renderVersion();
+    }
   }
 }
 
-byId('connect').addEventListener('click', () => run(async () => {
-  const folder = await localFileSystem.getFolder();
-  if (!folder) return 'Chưa chọn thư mục kết nối.';
-  const previous = bridge;
-  bridge = folder;
-  let session;
-  try {
-    session = await findSession();
-    localStorage.setItem(connectionKey, await localFileSystem.createPersistentToken(folder));
-  } catch {
-    bridge = previous;
-    throw new Error('Chọn thư mục kết nối cố định được Connector đang chạy in ra.');
-  }
-  connectedSession = undefined;
-  return checkConnection(session);
-}));
+byId('connect').addEventListener('click', () => connectAction());
+byId('connection').addEventListener('click', () => showSettings(true));
+byId('status-action').addEventListener('click', () => { const action = statusAction; if (action && !busy) action.onClick(); });
 byId('edit').addEventListener('click', () => setMode(true));
 byId('generate').addEventListener('click', () => setMode(false));
 byId('submit').addEventListener('click', () => run(() => createImage(editMode)));
-byId('edge-blend').checked = localStorage.getItem('ttpq.edge-blend') !== 'off';
-byId('edge-blend').addEventListener('change', event => {
-  localStorage.setItem('ttpq.edge-blend', event.target.checked ? 'on' : 'off');
+for (const [id, key, fallback] of [
+  ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
+  ['align-result', 'ttpq.align', true], ['grain-match', 'ttpq.grain', true], ['cast-shadow', 'ttpq.shadow', false],
+]) {
+  const saved = localStorage.getItem(key);
+  byId(id).checked = saved ? saved !== 'off' : fallback;
+  byId(id).addEventListener('change', event => localStorage.setItem(key, event.target.checked ? 'on' : 'off'));
+}
+for (const [id, key, labelId, format] of [
+  ['context-amount', 'ttpq.context', 'context-value', value => value + '%'],
+  ['mask-amount', 'ttpq.mask-amount', 'mask-value', value => (value > 0 ? '+' : '') + value + ' px'],
+]) {
+  const input = byId(id);
+  const saved = localStorage.getItem(key);
+  if (saved !== null && Number.isFinite(Number(saved))) input.value = saved;
+  const show = () => { byId(labelId).textContent = format(Number(input.value)); };
+  input.addEventListener('input', show);
+  input.addEventListener('change', () => { localStorage.setItem(key, String(input.value)); show(); });
+  show();
+}
+byId('recolor').addEventListener('click', () => run(recolorActiveLayer));
+byId('restore-selection').addEventListener('click', () => run(restoreSelection));
+byId('history-clear').addEventListener('click', () => {
+  if (busy) return;
+  localStorage.removeItem(historyKey);
+  renderHistory();
 });
-byId('config-toggle').addEventListener('click', () => {
-  const fields = byId('config-fields');
-  const expanded = fields.hidden;
-  fields.hidden = !expanded;
-  byId('config-toggle').setAttribute('aria-expanded', String(expanded));
-  byId('config-toggle').textContent = expanded ? 'Cấu hình ▴' : 'Cấu hình ▾';
+function showSettings(open) {
+  const wasOpen = !byId('settings-view').hidden;
+  byId('main-view').hidden = open;
+  byId('settings-view').hidden = !open;
+  byId('settings-toggle').setAttribute('aria-pressed', String(open));
+  byId('form-scroll').scrollTop = 0;
+  if (open && !wasOpen) {
+    renderAccount();
+    renderCodex();
+    renderVersion();
+    if (!codexInfo) loadCodexInfo(false).then(() => { if (!appUpdateInfo) loadAppInfo(false); });
+    else if (!appUpdateInfo) loadAppInfo(false);
+  }
+}
+byId('settings-toggle').addEventListener('click', () => showSettings(byId('settings-view').hidden));
+byId('settings-back').addEventListener('click', () => showSettings(false));
+byId('config-summary').addEventListener('click', () => showSettings(true));
+byId('status-more').addEventListener('click', () => {
+  const details = byId('status-details');
+  details.hidden = !details.hidden;
+  byId('status-more').setAttribute('aria-expanded', String(!details.hidden));
+  byId('status-more').textContent = details.hidden ? 'Chi tiết' : 'Ẩn';
 });
 byId('model').addEventListener('change', event => {
   const choice = models[event.target.selectedIndex];
@@ -921,14 +2184,10 @@ function renderProfileSuggestions() {
   list.hidden = !matches.length;
 }
 
-function showReferenceSources(expanded) {
-  byId('reference-sources').hidden = !expanded;
-  byId('reference-source-toggle').setAttribute('aria-expanded', String(expanded));
-}
-
-async function captureReference(document, layer) {
-  const label = layer?.name || document.name.replace(/\.[^.]+$/, '');
-  const bounds = layer?.bounds;
+async function captureReference(document, layer, region) {
+  const label = region ? 'Vùng chọn ' + (region.right - region.left) + '×' + (region.bottom - region.top)
+    : layer?.name || document.name.replace(/\.[^.]+$/, '');
+  const bounds = region ?? layer?.bounds;
   const width = bounds ? bounds.right - bounds.left : document.width;
   const height = bounds ? bounds.bottom - bounds.top : document.height;
   if (width <= 0 || height <= 0) throw new Error('Layer “' + label + '” không có vùng pixel để làm ảnh tham chiếu.');
@@ -936,7 +2195,7 @@ async function captureReference(document, layer) {
     ? { width: Math.max(1, Math.min(Math.ceil(width), 1024)) }
     : { height: Math.max(1, Math.min(Math.ceil(height), 1024)) };
   const { imageData } = await imaging.getPixels({
-    documentID: document.id, ...(layer ? { layerID: layer.id } : {}),
+    documentID: document.id, ...(layer ? { layerID: layer.id } : {}), ...(region ? { sourceBounds: region } : {}),
     targetSize, colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: true,
   });
   try {
@@ -944,7 +2203,8 @@ async function captureReference(document, layer) {
     const size = base64.length * 3 / 4 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
     return {
       name: label + '.jpg',
-      key: layer ? 'photoshop:' + document.id + ':' + layer.id : undefined,
+      key: region ? 'photoshop:' + document.id + ':selection:' + [region.left, region.top, region.right, region.bottom].join(',')
+        : layer ? 'photoshop:' + document.id + ':' + layer.id : undefined,
       size,
       preview: 'data:image/jpeg;base64,' + base64,
       arrayBuffer: () => decodeReference(base64, size),
@@ -954,10 +2214,21 @@ async function captureReference(document, layer) {
   }
 }
 
-async function addPhotoshopReferences(fromLayers) {
+async function addPhotoshopReferences(fromLayers, fromSelection) {
   const images = await core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở ảnh tham chiếu trong Photoshop trước.');
     const doc = app.activeDocument;
+    if (fromSelection) {
+      const bounds = doc.selection.bounds;
+      if (!bounds) throw new Error('Tạo vùng chọn quanh phần ảnh muốn làm tham chiếu.');
+      const region = {
+        left: Math.max(0, Math.floor(bounds.left)), top: Math.max(0, Math.floor(bounds.top)),
+        right: Math.min(doc.width, Math.ceil(bounds.right)), bottom: Math.min(doc.height, Math.ceil(bounds.bottom)),
+      };
+      if (references.some(reference => reference.key === 'photoshop:' + doc.id + ':selection:' +
+        [region.left, region.top, region.right, region.bottom].join(','))) return [];
+      return [await captureReference(doc, undefined, region)];
+    }
     if (!fromLayers) return [await captureReference(doc)];
     const selected = Array.from(doc.activeLayers);
     if (!selected.length) throw new Error('Chọn ít nhất một layer trong bảng Layers.');
@@ -977,12 +2248,9 @@ async function addPhotoshopReferences(fromLayers) {
     return captured;
   }, { commandName: 'TTPQ: Đọc ảnh tham chiếu' });
   if (images.length) addReferences(images);
-  return images.length ? 'Đã thêm ' + images.length + ' ảnh tham chiếu.' : 'Các layer đã chọn có trong danh sách.';
+  return images.length ? 'Đã thêm ' + images.length + ' ảnh tham chiếu.' : 'Ảnh này đã có trong danh sách tham chiếu.';
 }
 
-byId('reference-source-toggle').addEventListener('click', () => {
-  showReferenceSources(byId('reference-sources').hidden);
-});
 byId('choose-profile-folder').addEventListener('click', () => run(async () => {
   const folder = await localFileSystem.getFolder();
   if (!folder) return '';
@@ -990,25 +2258,22 @@ byId('choose-profile-folder').addEventListener('click', () => run(async () => {
   localStorage.setItem(profileFolderKey, await localFileSystem.createPersistentToken(folder));
   return characterProfiles.length ? 'Gõ @ trong mô tả để chọn profile.' : 'Thư mục chưa có ảnh PNG hoặc JPG.';
 }));
-byId('prompt').addEventListener('input', renderProfileSuggestions);
+byId('prompt').addEventListener('input', () => {
+  if (!(byId('prompt').value ?? '').trim()) setQuickAction('');
+  renderProfileSuggestions();
+});
 byId('prompt').addEventListener('keydown', event => {
   if (event.key === 'Escape') byId('profile-suggestions').hidden = true;
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    if (!busy) run(() => createImage(editMode));
+  }
 });
-byId('add-reference').addEventListener('click', () => run(async () => {
-  const message = await pickReferences();
-  showReferenceSources(false);
-  return message;
-}));
-byId('add-layer-reference').addEventListener('click', () => run(async () => {
-  const message = await addPhotoshopReferences(true);
-  showReferenceSources(false);
-  return message;
-}));
-byId('add-document-reference').addEventListener('click', () => run(async () => {
-  const message = await addPhotoshopReferences(false);
-  showReferenceSources(false);
-  return message;
-}));
+byId('add-reference').addEventListener('click', () => run(pickReferences));
+byId('add-layer-reference').addEventListener('click', () => run(() => addPhotoshopReferences(true)));
+byId('add-document-reference').addEventListener('click', () => run(() => addPhotoshopReferences(false)));
+byId('add-selection-reference').addEventListener('click', () => run(() => addPhotoshopReferences(false, true)));
+
 function decodeReference(base64, size) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const bytes = new Uint8Array(size);
@@ -1052,28 +2317,110 @@ byId('save-preset').addEventListener('click', () => run(() => {
   byId('customize').setAttribute('aria-expanded', 'false');
   return 'Đã lưu Style Preset.';
 }));
-byId('cancel').addEventListener('click', async () => {
-  try {
-    if (activeJob) {
-      const job = activeJob;
-      cancelRequested = true;
-      byId('cancel').disabled = true;
-      byId('status').textContent = 'Đang yêu cầu hủy…';
-      const marker = await job.createFile('cancel', { overwrite: true });
-      await marker.write('cancel');
-    }
-  } catch (error) {
-    if (activeJob) {
-      cancelRequested = false;
-      byId('cancel').disabled = false;
-      byId('status').textContent = error.message;
-    }
+byId('cancel').addEventListener('click', requestCancel);
+
+// ---- Composer: quick actions, variants, prompt height ----
+const quickActions = [
+  { id: 'remove', label: 'Xóa vật thể', minMask: 6, shadow: false,
+    text: 'Xóa hoàn toàn vật thể trong vùng chọn, kể cả bóng đổ của nó, rồi lấp lại bằng nền nối tiếp tự nhiên từ xung quanh. Không thêm vật thể mới.' },
+  { id: 'replace', label: 'Thay bằng…', text: 'Thay nội dung trong vùng chọn bằng ' },
+  { id: 'add', label: 'Thêm vào…', shadow: true, text: 'Thêm vào vùng chọn: ' },
+  { id: 'fill', label: 'Lấp nền', shadow: false,
+    text: 'Lấp vùng chọn bằng phần nền nối tiếp liền mạch từ xung quanh, cùng chất liệu, ánh sáng và độ nét. Không thêm vật thể mới.' },
+];
+let activeQuickAction = '';
+let quickButtons = [];
+let variantChoice = 1;
+let variantButtons = [];
+
+function setQuickAction(id) {
+  activeQuickAction = id;
+  for (const [index, button] of quickButtons.entries()) {
+    button.setAttribute('data-active', String(quickActions[index].id === id));
   }
-});
+}
+
+function renderQuickActions() {
+  const group = byId('quick-actions');
+  group.textContent = '';
+  quickButtons = quickActions.map(item => {
+    const button = document.createElement('sp-action-button');
+    button.setAttribute('class', 'chip');
+    button.textContent = item.label;
+    const extras = [item.minMask ? 'mask ≥ +' + item.minMask + ' px' : '',
+      item.shadow === true ? 'bật đổ bóng' : item.shadow === false ? 'tắt đổ bóng' : ''].filter(Boolean);
+    button.setAttribute('title', item.text + (extras.length ? '\n(' + extras.join(', ') + ')' : ''));
+    button.addEventListener('click', () => {
+      if (busy) return;
+      if (activeQuickAction === item.id) { setQuickAction(''); return; }
+      setQuickAction(item.id);
+      const prompt = byId('prompt');
+      prompt.value = item.text;
+      prompt.focus?.();
+      prompt.selectionStart = prompt.selectionEnd = item.text.length;
+    });
+    group.appendChild(button);
+    return button;
+  });
+}
+
+function updateSubmitLabel() {
+  const base = editMode ? 'Sửa vùng chọn' : 'Tạo ảnh mới';
+  byId('submit').textContent = editMode && variantChoice > 1 ? base + ' ×' + variantChoice : base;
+  byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs * (editMode ? variantChoice : 1));
+}
+
+function renderVariantButtons() {
+  variantButtons = segmentedControl(byId('variant-buttons'), [1, 2, 3, 4].map(count => ({
+    id: count, label: String(count), title: count === 1 ? '1 ảnh' : count + ' ảnh · ' + count + ' lượt GPT Image',
+  })), variantChoice, count => {
+    variantChoice = count;
+    updateSubmitLabel();
+  }, { check: false });
+}
+
+function setupPromptGrip() {
+  const prompt = byId('prompt');
+  const grip = byId('prompt-grip');
+  const key = 'ttpq.prompt-height';
+  const fallback = 64;
+  const clamp = value => Math.max(48, Math.min(360, Math.round(value)));
+  const apply = value => { prompt.style.height = clamp(value) + 'px'; };
+  apply(Number(localStorage.getItem(key)) || fallback);
+  let drag = null;
+  const move = event => {
+    if (!drag) return;
+    apply(drag.height + drag.y - event.clientY);
+  };
+  const stop = () => {
+    if (!drag) return;
+    drag = null;
+    localStorage.setItem(key, String(parseInt(prompt.style.height, 10) || fallback));
+  };
+  const start = event => {
+    drag = { y: event.clientY, height: prompt.getBoundingClientRect().height || fallback };
+    event.preventDefault?.();
+  };
+  // The footer grows upward, so dragging the grip up makes the prompt taller.
+  for (const [down, over, up] of [['pointerdown', 'pointermove', 'pointerup'], ['mousedown', 'mousemove', 'mouseup']]) {
+    grip.addEventListener(down, event => { if (!drag) start(event); });
+    document.addEventListener(over, move);
+    document.addEventListener(up, stop);
+  }
+  grip.addEventListener('dblclick', () => { apply(fallback); localStorage.setItem(key, String(fallback)); });
+}
+
+renderVariantButtons();
+renderQuickActions();
+setupPromptGrip();
 renderPresets();
 renderEfforts('');
 renderReferences();
+renderHistory();
 setMode(true);
+updateHeader();
+renderAccount();
+renderCodex();
 run(async () => {
   const profileToken = localStorage.getItem(profileFolderKey);
   if (profileToken) {
@@ -1084,18 +2431,39 @@ run(async () => {
     }
   }
   const token = localStorage.getItem(connectionKey);
-  if (!token) return '';
-  try {
-    bridge = await localFileSystem.getEntryForPersistentToken(token);
-    await bridge.getEntries();
-  } catch {
-    bridge = undefined;
-    return 'Không còn quyền vào thư mục cũ. Bấm Kết nối để chọn lại.';
+  if (token) {
+    try {
+      bridge = await localFileSystem.getEntryForPersistentToken(token);
+      await bridge.getEntries();
+    } catch {
+      bridge = undefined;
+    }
+  }
+  if (!bridge) {
+    const folder = await findDefaultFolder();
+    if (folder) await useConnectionFolder(folder);
+  }
+  if (!bridge) {
+    connectorState = 'no-folder';
+    updateHeader();
+    renderAccount();
+    renderCodex();
+    renderVersion();
+    return { text: 'Chưa tìm thấy Connector. Mở TTPQ Connector một lần, hoặc chọn thư mục kết nối.',
+      action: { label: 'Kết nối', onClick: chooseConnectionFolder } };
   }
   try {
     return await checkConnection(await findSession());
   } catch (error) {
-    return error.message;
+    if (error.connectorMissing) {
+      connectorState = 'no-session';
+      updateHeader();
+      renderAccount();
+      renderCodex();
+    renderVersion();
+    }
+    throw error;
   }
-});
+}).then(() => loadAppInfo(false, true));
 setInterval(refreshConnection, 15_000);
+setInterval(refreshSelectionSize, 350);

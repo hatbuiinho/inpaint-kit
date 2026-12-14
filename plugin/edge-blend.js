@@ -1,73 +1,124 @@
-function inwardDistances(coverage, width, height, radius) {
-  const limit = radius + 1;
-  const distance = new Uint8Array(coverage.length);
+'use strict';
+
+// Pixel tests for chamferDistances: which pixels are the distance targets.
+const NONZERO = 0;
+const ZERO = 1;
+const SOLID = 2; // >= 128
+const WEAK = 3; // < 128
+
+// Chamfer 3-4 distance transform. Returns, for every pixel, the distance in
+// thirds of a pixel to the nearest target pixel of `values` (see the tests
+// above), capped a little above `limit` pixels. The border is not a target.
+function chamferDistances(width, height, values, test, limit) {
+  const cap = Math.min(65535, Math.ceil(limit * 3) + 4);
+  const length = width * height;
+  const distance = new Uint16Array(length);
+  if (test === NONZERO) for (let i = 0; i < length; i++) distance[i] = values[i] !== 0 ? 0 : cap;
+  else if (test === ZERO) for (let i = 0; i < length; i++) distance[i] = values[i] === 0 ? 0 : cap;
+  else if (test === SOLID) for (let i = 0; i < length; i++) distance[i] = values[i] >= 128 ? 0 : cap;
+  else for (let i = 0; i < length; i++) distance[i] = values[i] < 128 ? 0 : cap;
+  const last = width - 1;
   for (let y = 0; y < height; y++) {
+    const row = y * width;
     for (let x = 0; x < width; x++) {
-      const index = y * width + x;
-      if (!coverage[index]) continue;
-      const left = x ? distance[index - 1] + 1 : limit;
-      const above = y ? distance[index - width] + 1 : limit;
-      distance[index] = Math.min(limit, left, above);
+      const i = row + x;
+      let v = distance[i];
+      if (v === 0) continue;
+      let n;
+      if (x > 0 && (n = distance[i - 1] + 3) < v) v = n;
+      if (y > 0) {
+        const up = i - width;
+        if ((n = distance[up] + 3) < v) v = n;
+        if (x > 0 && (n = distance[up - 1] + 4) < v) v = n;
+        if (x < last && (n = distance[up + 1] + 4) < v) v = n;
+      }
+      distance[i] = v;
     }
   }
   for (let y = height - 1; y >= 0; y--) {
-    for (let x = width - 1; x >= 0; x--) {
-      const index = y * width + x;
-      if (!distance[index]) continue;
-      const right = x + 1 < width ? distance[index + 1] + 1 : limit;
-      const below = y + 1 < height ? distance[index + width] + 1 : limit;
-      distance[index] = Math.min(distance[index], right, below);
+    const row = y * width;
+    for (let x = last; x >= 0; x--) {
+      const i = row + x;
+      let v = distance[i];
+      if (v === 0) continue;
+      let n;
+      if (x < last && (n = distance[i + 1] + 3) < v) v = n;
+      if (y < height - 1) {
+        const down = i + width;
+        if ((n = distance[down] + 3) < v) v = n;
+        if (x < last && (n = distance[down + 1] + 4) < v) v = n;
+        if (x > 0 && (n = distance[down - 1] + 4) < v) v = n;
+      }
+      distance[i] = v;
     }
   }
   return distance;
 }
 
-function estimateShift(coverage, distance, radius, rendered, original) {
-  const shift = [0, 0, 0];
-  if (!original) return shift;
-  const band = Math.max(2, Math.floor(radius / 2));
-  let samples = 0;
-  for (let index = 0; index < coverage.length; index++) {
-    if (coverage[index] < 192 || distance[index] > band) continue;
-    const dst = index * rendered.components;
-    const src = index * original.components;
-    if ((rendered.components === 4 && rendered.data[dst + 3] !== 255) ||
-        (original.components === 4 && original.data[src + 3] !== 255)) continue;
-
-    const red = original.data[src] - rendered.data[dst];
-    const green = original.data[src + 1] - rendered.data[dst + 1];
-    const blue = original.data[src + 2] - rendered.data[dst + 2];
-    // Exclude large differences where the model may have replaced an object.
-    if (Math.max(Math.abs(red), Math.abs(green), Math.abs(blue)) > 40) continue;
-    shift[0] += red;
-    shift[1] += green;
-    shift[2] += blue;
-    samples++;
+// Bounding box of non-zero pixels, grown by `pad` and clipped to the image.
+function coveredBox(values, width, height, pad) {
+  let left = width, top = height, right = -1, bottom = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let first = -1;
+    for (let x = 0; x < width; x++) if (values[row + x] !== 0) { first = x; break; }
+    if (first < 0) continue;
+    let lastX = first;
+    for (let x = width - 1; x > first; x--) if (values[row + x] !== 0) { lastX = x; break; }
+    if (first < left) left = first;
+    if (lastX > right) right = lastX;
+    if (y < top) top = y;
+    bottom = y;
   }
-  return samples >= 8 ? shift.map(total => Math.max(-18, Math.min(18, total / samples))) : [0, 0, 0];
+  if (right < 0) return null;
+  return {
+    left: Math.max(0, left - pad), top: Math.max(0, top - pad),
+    right: Math.min(width, right + 1 + pad), bottom: Math.min(height, bottom + 1 + pad),
+  };
 }
 
-function blendEdges(coverage, width, height, radius, rendered, original) {
-  const distance = inwardDistances(coverage, width, height, radius);
-  const shift = estimateShift(coverage, distance, radius, rendered, original);
-  const opacity = new Uint8Array(radius + 1);
-  const strength = new Float32Array(radius + 1);
-  for (let step = 1; step <= radius; step++) {
-    const t = step / (radius + 1);
-    const ramp = t * t * (3 - 2 * t);
-    opacity[step] = Math.round(255 * ramp);
-    strength[step] = 1 - ramp;
+// Fade the mask over `radius` pixels inside the selection edge (smoothstep).
+// Only the covered bounding box is processed.
+function softenEdges(coverage, width, height, radius) {
+  if (!(radius >= 1)) return;
+  const box = coveredBox(coverage, width, height, 1);
+  if (!box) return;
+  const bw = box.right - box.left;
+  const bh = box.bottom - box.top;
+  const local = new Uint8Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    local.set(coverage.subarray((box.top + y) * width + box.left, (box.top + y) * width + box.right), y * bw);
   }
-  for (let index = 0; index < coverage.length; index++) {
-    const step = distance[index];
-    if (!step || step > radius) continue;
-    coverage[index] = Math.min(coverage[index], opacity[step]);
-    const offset = index * rendered.components;
-    for (let channel = 0; channel < 3; channel++) {
-      rendered.data[offset + channel] = Math.max(0, Math.min(255,
-        Math.round(rendered.data[offset + channel] + shift[channel] * strength[step])));
+  const distance = chamferDistances(bw, bh, local, ZERO, radius + 1);
+  const ramp = new Uint8Array(Math.ceil(radius * 3) + 1);
+  for (let d = 0; d < ramp.length; d++) {
+    const t = d / 3 / (radius + 1);
+    ramp[d] = Math.round(255 * t * t * (3 - 2 * t));
+  }
+  const limit = ramp.length - 1;
+  for (let y = 0; y < bh; y++) {
+    const row = (box.top + y) * width + box.left;
+    for (let x = 0; x < bw; x++) {
+      const d = distance[y * bw + x];
+      if (d === 0 || d > limit) continue;
+      const index = row + x;
+      if (ramp[d] < coverage[index]) coverage[index] = ramp[d];
     }
   }
 }
 
-module.exports = { blendEdges };
+// Grow (amount > 0) or shrink (amount < 0) the mask by whole pixels. The solid
+// core (>= 128) is measured, so a user feather beyond the grown area survives.
+function morphMask(coverage, width, height, amount) {
+  if (!amount) return;
+  const reach = Math.abs(amount);
+  const grow = amount > 0;
+  const distance = chamferDistances(width, height, coverage, grow ? SOLID : WEAK, reach + 1);
+  const limit = reach * 3;
+  const value = grow ? 255 : 0;
+  for (let index = 0; index < coverage.length; index++) {
+    if (distance[index] <= limit) coverage[index] = value;
+  }
+}
+
+module.exports = { chamferDistances, coveredBox, softenEdges, morphMask, NONZERO, ZERO, SOLID, WEAK };

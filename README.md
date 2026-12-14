@@ -39,13 +39,46 @@ layer trong Photoshop.
 
 Trên Windows đã có **Adobe Creative Cloud Desktop và Photoshop 25+**, giải
 nén `TTPQ-AI-Studio-Windows.zip` rồi nhấp đúp **Setup TTPQ AI Studio.cmd**.
-Bộ cài tải Node/npm riêng cho ứng dụng, chuẩn bị Codex, đăng nhập ChatGPT
-nếu cần, cài panel CCX qua Adobe và chạy Connector. Không cần cài Node
-toàn hệ thống hay dùng UXP Developer Tool. Kết nối Internet cần cho lần cài.
-Nếu Adobe hiện hộp thoại, xác nhận cài đặt. Mở panel Photoshop và bấm
-**Kết nối** để cấp quyền thư mục một lần theo đường dẫn bộ cài in ra.
-Shortcut **TTPQ Connector** trên Desktop dùng để mở lại Connector sau khi
-khởi động lại Windows.
+Bộ cài tải Node/npm riêng cho ứng dụng, chuẩn bị Codex, cài panel CCX qua
+Adobe và chạy Connector. Không cần cài Node toàn hệ thống hay dùng UXP
+Developer Tool. Kết nối Internet cần cho lần cài. Nếu Adobe hiện hộp thoại,
+xác nhận cài đặt. Mở panel Photoshop: panel tự tìm Connector, rồi đăng nhập
+ChatGPT trong **Cài đặt** (xem mục *Đăng nhập và Connector* bên dưới).
+Shortcut **TTPQ Connector** trên Desktop dùng để mở lại Connector; panel
+cũng có nút **Mở Connector** khi Connector chưa chạy.
+
+### Đóng gói và phát hành
+
+```sh
+node build.mjs             # dist/TTPQ AI Studio.ccx
+node build.mjs --windows   # thêm dist/TTPQ-AI-Studio-Windows.zip
+node build.mjs --macos     # thêm dist/TTPQ-AI-Studio-macOS.zip
+node build.mjs --release   # cả hai ZIP + dist/release.json
+```
+
+Script nén `plugin/` thành `.ccx` và kiểm tra manifest, file `main`, mọi
+`require`/`import`/`<script src>`. Gói cài lấy file trong `windows/` hoặc
+`macos/` (bộ cài, bộ gỡ, `README.txt` cho người dùng), file `.ccx` và
+`payload/` (Connector + `version.json` sinh từ `plugin/manifest.json`).
+
+Quy trình phát hành:
+1. Tăng `version` trong `plugin/manifest.json` và thêm mục `## x.y.z` vào
+   `CHANGELOG.md` (thành ghi chú hiện trong panel). Nếu plugin cần Connector
+   mới, tăng `minConnectorVersion` trong `plugin/panel.js`.
+2. Commit và `git push`.
+3. `node build.mjs --publish`: build, kiểm tra mọi thay đổi đã được commit và
+   push, rồi dùng `gh` tạo release `vX.Y.Z` (Latest) trên `hatbuiinho/inpaint-kit`
+   với hai ZIP và `release.json`. Thêm `--replace` để tải lại file lên release đã có.
+   Lần đầu: `brew install gh` rồi `gh auth login --web`.
+
+Connector đã cài đọc `releases/latest/download/release.json` tối đa 1 lần/ngày.
+Khi người dùng bấm **Cập nhật**, Connector tải ZIP của hệ điều hành, kiểm SHA-256,
+sao lưu bản đang dùng vào `backup/`, chép Connector mới, cài `.ccx` qua trình cài
+plugin của Adobe (nếu không được thì để file `.ccx` trong Downloads), rồi tự khởi
+động lại. **Quay lại** đổi chỗ bản đang dùng với bản sao lưu. Connector chạy từ
+mã nguồn (không có `install.json`) không tự cập nhật.
+
+Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải → Open lần đầu.
 
 ## Chạy panel Photoshop từ mã nguồn
 
@@ -66,14 +99,39 @@ khởi động lại Windows.
    npm exec --yes --package=@openai/codex@0.177.3 -- node helper.mjs
    ```
 
-3. Mở panel **TTPQ AI Studio** và bấm **Kết nối** một lần. Chọn thư mục cố định **TTPQ AI Studio Connection** được in trong Terminal, không chọn thư mục `session-…` bên trong. Mặc định thư mục nằm trong thư mục người dùng trên cả macOS và Windows. Trên macOS có thể nhấn **⌘⇧G** để dán đường dẫn; trên Windows có thể dán vào thanh địa chỉ của hộp chọn thư mục.
-4. Khi mở lại Photoshop hoặc khởi động lại helper, panel tự dùng quyền đã lưu và tìm phiên mới. Nếu trước đây đã dùng thư mục `InpaintKit-Connection-…`, chọn thư mục cố định mới một lần.
+   (Thay `0.177.3` bằng bản trong `codex.json` nếu đã cập nhật Codex từ panel.)
+
+3. Mở panel **TTPQ AI Studio**. Panel tự mở thư mục cố định `~/TTPQ AI Studio Connection` (quyền `fullAccess` trong manifest). Chỉ khi không tìm thấy, header hiện **Kết nối** để chọn thư mục đó bằng tay, không chọn thư mục `session-…` bên trong.
+4. Khi mở lại Photoshop hoặc khởi động lại helper, panel tự tìm phiên mới. Nếu Connector chưa chạy, bấm **Mở Connector** trên header hoặc ở dòng trạng thái.
 5. Để thử sửa, mở ảnh RGB 8 bit có nền phủ kín, chọn vùng quanh một vật (có thể Feather), nhập mô tả rồi bấm **Sửa vùng chọn**. Kết quả được ghép vào layer mới với mask chụp lúc bấm nút. Tắt layer để so sánh, hoặc Undo để bỏ kết quả.
+
+   **Tùy chọn sửa vùng chọn** (mục ẩn trong panel):
+   - **Khớp màu nền**: GPT Image vẽ lại cả vùng cắt nên thường lệch màu. Panel đo độ lệch ở phần nền *ngoài* vùng chọn (phần model lẽ ra phải giữ nguyên), dựng tone curve 3 vùng shadow/mid/highlight cho từng kênh cộng một trường bù ánh sáng mượt, rồi áp lên **toàn bộ** kết quả, kể cả bên trong vùng chọn.
+   - **Căn lệch ảnh trả về**: dò và bù lệch vị trí/zoom nhỏ (±1–3%) của ảnh trả về trước khi ghép.
+   - **Khớp grain**: thêm hạt nhiễu để vùng sửa không bị "mịn nhựa" so với ảnh gốc.
+   - **Hòa mép**: làm mềm mask phía trong mép vùng chọn.
+   - **Ngữ cảnh**: phần ảnh gửi thêm quanh vùng chọn (20–150%). Rộng hơn giúp model bắt ánh sáng tốt hơn nhưng phần sửa có ít điểm ảnh hơn.
+   - **Mở rộng / thu mask**: ±px trước khi gửi, không đổi vùng chọn trong Photoshop.
+   - **Số biến thể**: chạy nhiều lượt GPT Image, gom vào group `InpaintKit · Biến thể`.
+   - **Hòa màu lại layer đang chọn**: thêm Curves `InpaintKit · Khớp màu` clip vào layer kết quả. Chỉnh sửa được và không phá ảnh. Chỉ dùng được với layer có mask tạo từ bản 0.3.0 trở lên, vì layer phải còn pixel ngoài mask để đo màu.
+
+   Layer kết quả giữ toàn bộ vùng cắt đã chỉnh màu, chỉ mask che bớt, nên có thể vẽ mask rộng thêm mà không lộ mép. Mỗi lần sửa, vùng chọn được lưu vào channel `TTPQ · Vùng chọn gần nhất`; nút **↺ Vùng chọn cũ** nạp lại vùng chọn đó. Mục **Gần đây** lưu 8 mô tả gần nhất để dùng lại.
 6. Trong **Tạo ảnh**, chọn tỉ lệ **Tự động**, **Vuông**, **Dọc**, **Ngang** hoặc **Theo canvas đang mở**. Nếu ảnh trả về khác tỉ lệ đã chọn, panel cắt giữa ảnh, không kéo méo. Kết quả có thể mở thành tài liệu riêng hoặc đặt dưới dạng **Smart Object** nhúng vào tài liệu đang mở lúc bấm tạo. Nếu không đặt được, panel giữ ảnh đã tạo trong tài liệu riêng. Dùng **Save As** để lưu. **Hủy** dừng việc chờ ảnh và yêu cầu helper dừng tiến trình Codex; không bảo đảm hoàn lại hạn mức đã sử dụng.
+
+## Đăng nhập và Connector
+
+Mở **Cài đặt** (hoặc bấm dòng trạng thái kết nối trên header):
+
+- **Đăng nhập bằng trình duyệt**: panel mở trang đăng nhập ChatGPT; đăng nhập xong, Connector nhận phiên và panel tự kết nối. Không cần Terminal.
+- **Dùng mã thiết bị**: panel hiện mã và trang `auth.openai.com/codex/device`; dùng khi trình duyệt không quay lại được Connector. Nếu trang báo chưa bật, bật *device code authorization* trong phần bảo mật của ChatGPT.
+- Thẻ tài khoản hiện email, gói, hạn mức Codex 5 giờ / 7 ngày và giờ đặt lại; có **Đổi tài khoản** và **Đăng xuất**.
+- Khi phiên hết hạn, dòng trạng thái có nút **Đăng nhập lại**; prompt và vùng chọn vẫn giữ nguyên.
+
+**Connector & Codex** cho biết bản Codex CLI đang chạy, bản *đã kiểm chứng* với plugin và bản mới nhất trên npm (kiểm tra tối đa 1 lần/ngày). **Cập nhật** tải bản mới và chạy thử (đọc tài khoản, danh sách model, tạo luồng; không tốn lượt tạo ảnh) trước khi chuyển. Chạy thử lỗi thì giữ bản cũ. Chạy thử đạt thì Connector tự khởi động lại với bản mới; **Quay lại** đưa về bản trước. Phiên bản lưu trong `codex.json` của thư mục kết nối; phiên đăng nhập ChatGPT nằm trong `~/.codex` nên không mất khi đổi bản.
 
 Helper và panel trao đổi yêu cầu qua phiên riêng bên trong thư mục cục bộ cố định.
 Helper chỉ xóa phiên của mình khi dừng, không xóa thư mục đã được Photoshop cấp quyền.
-Panel chỉ truy cập thư mục bạn chọn; không cần quyền HTTP nội bộ.
+Panel chỉ đọc thư mục kết nối; không cần quyền HTTP nội bộ. Quyền mở link chỉ dùng cho trang đăng nhập, quyền mở `.app`/`.vbs` chỉ dùng cho nút Mở Connector.
 Panel hiện chỉ dùng GPT Image qua Codex. **Style Preset** thêm chỉ dẫn phong
 cách vào yêu cầu mà không sửa nội dung trong ô mô tả. Chọn **Tùy chỉnh** để
 lưu preset riêng trên máy; preset tích hợp chỉ là bản nháp để thử chất lượng.
@@ -104,8 +162,9 @@ bản đồ để dùng cách chỉ dẫn bằng tâm vùng chọn như trước
 tham chiếu và lựa chọn tỉ lệ cần Connector cùng bản với panel; sau khi
 cập nhật, dừng rồi mở lại Connector.
 Vùng cắt ngang hoặc dọc được đệm thành hình vuông khi gửi, rồi bỏ đệm khi
-ghép vào Photoshop. Bản thử không xử lý vùng chọn lớn hơn 4096 px mỗi cạnh
-hoặc ảnh trả về không vuông. **Hòa mép** mặc định bật khi sửa vùng chọn:
+ghép vào Photoshop. Ảnh gửi đi được thu nhỏ còn tối đa 1024 px mỗi cạnh nếu
+cần; kết quả được phóng về kích thước vùng cắt gốc và ghép bằng mask gốc.
+Plugin không ghép ảnh trả về không vuông. **Hòa mép** mặc định bật khi sửa vùng chọn:
 cân nhẹ màu theo dải biên và làm mềm về phía trong mask, không mở rộng
 vùng chỉnh. Có thể tắt khi cần mép cứng hoặc muốn giữ nguyên màu GPT
 trả về. Model vẫn có thể thay đổi hình học bên trong mask.

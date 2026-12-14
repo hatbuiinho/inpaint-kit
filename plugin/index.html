@@ -29,20 +29,13 @@
     .mode-tab sp-action-button[aria-pressed="true"] { border: none; }
     sp-action-button[aria-pressed="true"] { border: 1px solid #7199ed; border-radius: 5px; }
     .section { margin: 0 0 12px; padding: 10px; border: 1px solid #41434a; border-radius: 8px; background: #292a2f; }
-    .config-section { padding: 5px 8px; }
-    #config-summary { flex: 1; min-width: 0; margin-right: 6px; font-size: 12px; color: #c3c6d0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #config-fields { margin: 5px 2px 2px; padding-top: 9px; border-top: 1px solid #41434a; }
     label, .field-label { display: block; color: #e2e4eb; font-size: 12px; font-weight: 600; margin: 0 0 5px; }
     .row .field-label, .row label { margin-bottom: 0; }
     .connection-state { justify-content: flex-start; }
     [hidden] { display: none; }
     sp-dropdown, input, textarea { display: block; width: 100%; }
-    #model { margin-bottom: 9px; }
-    #effort-buttons, #references { display: flex; flex-flow: row wrap; }
-    #effort-buttons sp-action-button { margin: 0 4px 4px 0; }
+    #references { display: flex; flex-flow: row wrap; }
     #references:empty { display: none; }
-    #reference-sources { padding: 5px 0; }
-    #reference-sources sp-action-button { display: block; margin: 2px 0; }
     #profile-suggestions { max-height: 132px; overflow-y: auto; margin-bottom: 5px; }
     .profile-option { display: flex; align-items: center; width: 100%; margin-top: 3px; }
     .profile-thumbnail { width: 32px; height: 32px; object-fit: contain; margin-right: 6px; }
@@ -56,12 +49,10 @@
     #preset { margin-top: 5px; }
     #reference-note, #preset-note, #mode-note, #status, #elapsed { font-size: 12px; color: #c3c6d0; }
     #reference-note, #preset-note, #mode-note, #status { margin: 7px 0 0; }
+    #mode-note { font-size: 11px; color: #a9adb8; }
     #reference-note:empty, #preset-note:empty, #status:empty { display: none; }
-    #mode-note { margin-bottom: 9px; }
-    #edge-controls { margin: 3px 0 6px; }
-    #edge-controls[hidden] { display: none; }
     #status { display: block; max-height: 54px; overflow-y: auto; }
-    #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden] { display: none; }
+    #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
     #submit { width: 100%; }
     #job-state { display: flex; flex-direction: column; padding: 7px 9px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
     #job-title { flex: 1; min-width: 0; font-weight: 600; }
@@ -71,21 +62,126 @@
     #preset-editor { padding-top: 8px; }
     #preset-editor label { margin-top: 6px; }
     #save-preset { margin-top: 6px; }
+    #settings-toggle[aria-pressed="true"] { background: #365587; border-radius: 5px; }
+    .settings-head { margin: 12px 0 8px; }
+    .settings-title { font-size: 14px; font-weight: 700; }
+    #context-card { padding: 7px 10px; }
+    #document-name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #selection-size { margin: 2px 0 0; font-size: 12px; color: #c3c6d0; }
+    #selection-size[data-warning="true"] { color: #f0b45b; }
+    .chip-row { display: flex; flex-flow: row wrap; align-items: center; }
+    .chip-row:empty { display: none; }
+    .chip-row[hidden], #context-card[hidden], #generation-controls[hidden] { display: none; }
+    .chip { margin: 0 4px 4px 0; font-size: 11px; }
+    .chip[data-active="true"] { background: #365587; border: 1px solid #7199ed; border-radius: 5px; }
+    #reference-sources { margin-top: 2px; }
+    #quick-actions { margin-bottom: 3px; }
+    #prompt-grip { height: 6px; margin: -4px 30% 6px; border-radius: 3px; cursor: ns-resize; background: #34353b; }
+    #prompt-grip:hover { background: #4a4c55; }
+    #recent-prompts { margin-bottom: 2px; }
+    .recent-chip { max-width: 100%; margin: 0 4px 4px 0; font-size: 11px; }
+    #variant-row { margin: 2px 0 6px; }
+    #variant-row .field-label { margin: 0 8px 0 0; }
+    #variant-estimate { flex-shrink: 0; font-size: 11px; color: #a9adb8; font-variant-numeric: tabular-nums; }
+    #job-phase { display: block; margin-top: 3px; font-size: 11px; color: #c3c6d0; }
+    #job-phase:empty { display: none; }
+    #status-row { align-items: flex-start; }
+    #status-row #status { flex: 1; min-width: 0; }
+    #status-more { flex-shrink: 0; margin: 3px 0 0 6px; }
+    #status-details { margin: 4px 0 0; max-height: 96px; overflow-y: auto; font-size: 11px; color: #a9adb8; white-space: pre-wrap; }
+    #config-summary { display: block; width: 100%; font-size: 12px; color: #c3c6d0; }
+    .hint { font-size: 11px; color: #a9adb8; margin: 4px 0 0; }
+    .section-head { display: flex; flex-direction: column; margin-bottom: 10px; }
+    .section-title { font-size: 13px; font-weight: 700; color: #eeeff2; }
+    .section-sub { margin-top: 2px; font-size: 11px; color: #a9adb8; }
+    .group-title { display: block; margin: 0 0 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: #8f94a1; }
+    .divider { height: 1px; margin: 12px 0; background: #3a3b41; }
+    .option { display: flex; flex-direction: column; align-items: flex-start; margin: 0 0 7px; }
+    .option sp-checkbox { margin: 0; }
+    .option-hint { display: block; margin: 0 0 0 26px; font-size: 11px; line-height: 14px; color: #9a9ea9; }
+    .option-hint.flush { margin-left: 0; margin-top: 2px; }
+    .slider-field { margin: 10px 0 2px; }
+    .slider-head { display: flex; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+    .slider-label { display: block; font-size: 12px; font-weight: 600; color: #e2e4eb; }
+    .slider-value { min-width: 40px; padding: 1px 6px; border-radius: 4px; background: #3a3b42; font-size: 11px; color: #e2e4eb; text-align: center; font-variant-numeric: tabular-nums; }
+    .slider-field input[type="range"] { display: block; width: 100%; margin: 2px 0 0; }
+    .slider-scale { display: flex; flex-direction: row; justify-content: space-between; font-size: 10px; color: #80848f; }
+    .tool-row { display: flex; flex-direction: row; align-items: center; }
+    .tool-text { display: flex; flex-direction: column; flex: 1; min-width: 0; margin-right: 10px; }
+    #recolor { flex-shrink: 0; }
+    #status-action { flex-shrink: 0; margin: 3px 0 0 6px; }
+    #connection { cursor: pointer; }
+    .card-title { display: block; font-size: 13px; font-weight: 700; color: #eeeff2; }
+    .card-sub { display: block; margin-top: 2px; font-size: 11px; line-height: 15px; color: #a9adb8; }
+    .card-actions { display: flex; flex-flow: row wrap; align-items: center; margin-top: 9px; }
+    .card-actions sp-button, .card-actions sp-action-button { margin: 0 6px 4px 0; }
+    .account-head { display: flex; flex-direction: row; align-items: center; }
+    .account-avatar { width: 30px; height: 30px; margin-right: 9px; border-radius: 15px; background: #365587; color: #fff; font-weight: 700; font-size: 13px; text-align: center; line-height: 30px; flex-shrink: 0; }
+    .account-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+    .account-email { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .badge { margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; background: #3a3b42; color: #c3c6d0; }
+    .badge.ok { background: #24493c; color: #9fe0c5; }
+    .badge.warn { background: #4d3b1d; color: #f0c27a; }
+    .limit { margin-top: 9px; }
+    .limit-head { display: flex; flex-direction: row; justify-content: space-between; font-size: 11px; color: #c3c6d0; }
+    .limit-track { height: 5px; margin-top: 3px; border-radius: 3px; background: #3a3b42; overflow: hidden; }
+    .limit-fill { height: 5px; border-radius: 3px; background: #71c9aa; }
+    .limit-fill.high { background: #f0b45b; }
+    .limit-fill.full { background: #e5766c; }
+    .login-code { margin: 8px 0 4px; padding: 8px 0; border: 1px dashed #5b5e69; border-radius: 6px; text-align: center; font-size: 20px; font-weight: 700; letter-spacing: 3px; color: #fff; font-family: Menlo, Consolas, monospace; }
+    .login-link { display: block; font-size: 11px; color: #9fb6ec; word-break: break-all; }
+    .login-wait { display: block; margin-top: 6px; font-size: 11px; color: #c3c6d0; }
+    .kv { display: flex; flex-direction: row; align-items: center; margin-top: 5px; font-size: 12px; }
+    .kv-key { width: 78px; flex-shrink: 0; color: #a9adb8; }
+    .kv-value { flex: 1; min-width: 0; display: flex; flex-direction: row; align-items: center; }
+    .card-note { display: block; margin-top: 7px; font-size: 11px; line-height: 15px; color: #a9adb8; }
+    .card-note.warn { color: #f0c27a; }
+    .card-note.error { color: #f09b92; }
+    .field-gap { margin-bottom: 4px; }
+    #effort-field[hidden] { display: none; }
+    .effort-head { margin: 12px 0 6px; }
+    .seg-group { display: flex; flex-flow: row wrap; }
+    .seg {
+      box-sizing: border-box; margin: 0 4px 4px 0; padding: 6px 4px; border: 1px solid #4a4c55; border-radius: 6px;
+      background: #2f3036; color: #d5d8e0; font-size: 12px; line-height: 16px; text-align: center; cursor: pointer;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .seg:hover { background: #393b42; border-color: #626571; color: #fff; }
+    .seg:focus { outline: none; border-color: #86aaf5; }
+    .seg.is-selected { background: #3d6fd9; border-color: #8fb0f7; color: #fff; font-weight: 700; }
+    .seg.is-selected:hover { background: #4678e0; }
+    .seg.is-disabled { opacity: 0.45; cursor: default; }
+    .seg.is-disabled:hover { background: #2f3036; border-color: #4a4c55; color: #d5d8e0; }
+    .seg.is-selected.is-disabled:hover { background: #3d6fd9; border-color: #8fb0f7; color: #fff; }
+    .effort-grid .seg { flex: 1 0 22%; }
+    .effort-grid .seg:nth-child(4n) { margin-right: 0; }
+    .compact { flex: 1; flex-wrap: nowrap; }
+    .compact .seg { width: 32px; padding: 3px 0; margin-bottom: 0; }
+    #effort-hint { margin-top: 3px; }
+    .release-notes { white-space: pre-wrap; color: #c3c6d0; }
   </style>
 </head>
 <body>
   <header class="row">
     <div class="row connection-state">
       <span id="connection-dot" aria-hidden="true"></span>
-      <span id="connection">GPT Image · Chưa kết nối</span>
+      <span id="connection" role="button" title="Mở tài khoản và Connector trong Cài đặt">GPT Image · Đang tìm Connector…</span>
     </div>
+    <sp-action-button id="settings-toggle" quiet aria-pressed="false" title="Model, hòa màu, preset, profile">Cài đặt</sp-action-button>
     <sp-action-button id="connect" quiet>Kết nối</sp-action-button>
   </header>
   <div id="form-scroll" role="region" aria-label="Biểu mẫu tạo và sửa ảnh" tabindex="0">
-    <div class="form-inner">
+    <div id="main-view" class="form-inner">
       <div class="tabs" role="group" aria-label="Chế độ ảnh">
         <div id="generate-tab" class="mode-tab"><sp-action-button id="generate" quiet aria-pressed="false">Tạo ảnh</sp-action-button></div>
         <div id="edit-tab" class="mode-tab mode-tab-active"><sp-action-button id="edit" quiet aria-pressed="true">✓ Sửa vùng chọn</sp-action-button></div>
+      </div>
+      <div id="context-card" class="section">
+        <div class="row">
+          <span id="document-name">Chưa mở ảnh</span>
+          <sp-action-button id="restore-selection" quiet title="Nạp lại vùng chọn đã gửi lần gần nhất trong tài liệu này">↺ Vùng chọn cũ</sp-action-button>
+        </div>
+        <p id="selection-size" role="status">Vùng chọn: Chưa có vùng chọn</p>
       </div>
       <div id="generation-controls" class="section" hidden>
         <div class="generation-field">
@@ -107,45 +203,120 @@
             <sp-menu-item>Canvas · Smart Object</sp-menu-item>
           </sp-menu>
         </sp-dropdown>
-      </div>
-      <div class="section config-section">
-        <div class="row">
-          <span id="config-summary">Model mặc định · Auto</span>
-          <sp-action-button id="config-toggle" quiet aria-expanded="false" aria-controls="config-fields">Cấu hình ▾</sp-action-button>
-        </div>
-        <div id="config-fields" hidden>
-          <label for="model">Model GPT</label>
-          <sp-dropdown id="model" placeholder="Mặc định" aria-label="Model GPT" disabled>
-            <sp-menu id="model-menu" slot="options"></sp-menu>
-          </sp-dropdown>
-          <span class="field-label" id="effort-label">Effort</span>
-          <div id="effort-buttons" role="group" aria-labelledby="effort-label"></div>
-        </div>
+        <p id="mode-note">Không gửi ảnh trong tài liệu đang mở.</p>
       </div>
       <div class="section">
-        <div class="row">
-          <span class="field-label" id="reference-label">Ảnh tham chiếu</span>
-          <sp-action-button id="reference-source-toggle" quiet aria-expanded="false" aria-controls="reference-sources">+ Tham chiếu</sp-action-button>
-        </div>
-        <div id="reference-sources" hidden>
-          <sp-action-button id="choose-profile-folder" quiet>Chọn thư mục profile…</sp-action-button>
-          <span id="profile-folder-status" class="field-label"></span>
-          <sp-action-button id="add-layer-reference" quiet>Từ layer đang chọn</sp-action-button>
-          <sp-action-button id="add-document-reference" quiet>Từ tài liệu đang mở</sp-action-button>
-          <sp-action-button id="add-reference" quiet>Chọn tệp…</sp-action-button>
+        <span class="field-label" id="reference-label">Ảnh tham chiếu</span>
+        <div id="reference-sources" class="chip-row" role="group" aria-labelledby="reference-label">
+          <sp-action-button id="add-selection-reference" class="chip" title="Lấy phần ảnh trong vùng chọn làm tham chiếu">+ Vùng chọn</sp-action-button>
+          <sp-action-button id="add-layer-reference" class="chip" title="Lấy các layer đang chọn làm tham chiếu">+ Layer</sp-action-button>
+          <sp-action-button id="add-document-reference" class="chip" title="Lấy toàn bộ tài liệu đang mở làm tham chiếu">+ Toàn ảnh</sp-action-button>
+          <sp-action-button id="add-reference" class="chip" title="Chọn tệp PNG hoặc JPG">+ Tệp…</sp-action-button>
         </div>
         <div id="references" aria-labelledby="reference-label"></div>
         <p id="reference-note"></p>
       </div>
       <div class="section">
-        <div class="row">
-          <label for="preset">Style Preset</label>
-          <sp-action-button id="customize" quiet aria-expanded="false">Tùy chỉnh</sp-action-button>
-        </div>
+        <label for="preset">Style Preset</label>
         <sp-dropdown id="preset" placeholder="Không áp dụng" aria-label="Style Preset" aria-describedby="preset-note">
           <sp-menu id="preset-menu" slot="options"></sp-menu>
         </sp-dropdown>
         <p id="preset-note"></p>
+      </div>
+      <sp-action-button id="config-summary" quiet title="Mở Cài đặt để đổi model, effort và tùy chọn hòa màu">Model mặc định · Auto</sp-action-button>
+    </div>
+
+    <div id="settings-view" class="form-inner" hidden>
+      <div class="row settings-head">
+        <span class="settings-title">Cài đặt</span>
+        <sp-action-button id="settings-back" quiet>← Quay lại</sp-action-button>
+      </div>
+      <div id="account-card" class="section" aria-live="polite"></div>
+      <div id="codex-card" class="section" aria-live="polite"></div>
+      <div id="version-card" class="section" aria-live="polite"></div>
+      <div id="model-card" class="section">
+        <div class="section-head">
+          <span class="section-title">Model &amp; Effort</span>
+          <span class="section-sub">Điều khiển lượt Codex đọc và soạn yêu cầu; không đổi chất lượng PNG của GPT Image.</span>
+        </div>
+        <span class="slider-label field-gap">Model</span>
+        <sp-dropdown id="model" placeholder="Mặc định" aria-label="Model GPT" disabled>
+          <sp-menu id="model-menu" slot="options"></sp-menu>
+        </sp-dropdown>
+        <div id="effort-field">
+          <div class="slider-head effort-head">
+            <span class="slider-label" id="effort-label">Effort</span>
+            <span id="effort-value" class="slider-value">Auto</span>
+          </div>
+          <div id="effort-buttons" class="seg-group effort-grid" role="radiogroup" aria-labelledby="effort-label"></div>
+          <span id="effort-hint" class="option-hint flush"></span>
+        </div>
+      </div>
+      <div id="edit-options" class="section">
+        <div class="section-head">
+          <span class="section-title">Sửa vùng chọn</span>
+          <span class="section-sub">Áp dụng mỗi lần bấm Sửa vùng chọn</span>
+        </div>
+
+        <span class="group-title">GỬI CHO GPT IMAGE</span>
+        <div class="option">
+          <sp-checkbox id="selection-guide" checked>Gửi bản đồ vùng chọn</sp-checkbox>
+          <span class="option-hint">Ảnh đen trắng giúp model sửa đúng chỗ</span>
+        </div>
+        <div class="option">
+          <sp-checkbox id="cast-shadow">Đổ bóng cho vật thể thêm vào</sp-checkbox>
+          <span class="option-hint">Bóng theo hướng sáng của cảnh</span>
+        </div>
+        <div class="slider-field">
+          <div class="slider-head">
+            <span class="slider-label">Ngữ cảnh quanh vùng chọn</span>
+            <span id="context-value" class="slider-value">50%</span>
+          </div>
+          <input id="context-amount" type="range" min="20" max="150" step="10" value="50" aria-label="Ngữ cảnh quanh vùng chọn">
+          <div class="slider-scale"><span>Hẹp · chi tiết hơn</span><span>Rộng · khớp sáng hơn</span></div>
+        </div>
+
+        <div class="divider"></div>
+        <span class="group-title">HÒA VÀO ẢNH GỐC</span>
+        <div class="option">
+          <sp-checkbox id="color-match" checked>Khớp màu nền</sp-checkbox>
+          <span class="option-hint">Bù lệch màu, sáng đo ở nền quanh vùng chọn</span>
+        </div>
+        <div class="option">
+          <sp-checkbox id="align-result" checked>Căn lệch ảnh trả về</sp-checkbox>
+          <span class="option-hint">Sửa dịch và zoom nhỏ của model</span>
+        </div>
+        <div class="option">
+          <sp-checkbox id="grain-match" checked>Khớp grain</sp-checkbox>
+          <span class="option-hint">Thêm hạt nhiễu cho giống ảnh gốc</span>
+        </div>
+        <div class="option">
+          <sp-checkbox id="edge-blend" checked>Hòa mép</sp-checkbox>
+          <span class="option-hint">Làm mềm phía trong mép mask</span>
+        </div>
+        <div class="slider-field">
+          <div class="slider-head">
+            <span class="slider-label">Mở rộng / thu mask</span>
+            <span id="mask-value" class="slider-value">0 px</span>
+          </div>
+          <input id="mask-amount" type="range" min="-20" max="40" step="2" value="0" aria-label="Mở rộng hoặc thu mask">
+          <div class="slider-scale"><span>Thu −20</span><span>Nới +40</span></div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="tool-row">
+          <div class="tool-text">
+            <span class="slider-label">Hòa màu lại layer đang chọn</span>
+            <span class="option-hint flush">Thêm Curves clip đo theo nền quanh mask</span>
+          </div>
+          <sp-button id="recolor" variant="secondary" size="s">Áp dụng</sp-button>
+        </div>
+      </div>
+      <div class="section">
+        <div class="row">
+          <span class="field-label">Style Preset</span>
+          <sp-action-button id="customize" quiet aria-expanded="false">Sửa preset đang chọn</sp-action-button>
+        </div>
         <div id="preset-editor" hidden>
           <label for="preset-name">Tên preset</label>
           <input id="preset-name" type="text" maxlength="80">
@@ -158,29 +329,50 @@
           <sp-action-button id="save-preset">Lưu preset</sp-action-button>
         </div>
       </div>
+      <div class="section">
+        <span class="field-label">Profile nhân vật</span>
+        <sp-action-button id="choose-profile-folder" quiet>Chọn thư mục profile…</sp-action-button>
+        <span id="profile-folder-status" class="field-label"></span>
+        <p class="hint">Gõ @ trong mô tả để gắn profile làm ảnh tham chiếu.</p>
+      </div>
+      <div class="section">
+        <div class="row">
+          <span class="field-label">Prompt gần đây</span>
+          <sp-action-button id="history-clear" quiet>Xóa lịch sử</sp-action-button>
+        </div>
+      </div>
     </div>
   </div>
   <div class="panel-footer" role="region" aria-label="Soạn và chạy tác vụ ảnh">
+    <div id="prompt-grip" role="separator" aria-orientation="horizontal" aria-label="Kéo lên/xuống để đổi chiều cao ô mô tả" title="Kéo lên/xuống để đổi chiều cao · Nhấp đúp để đặt lại"></div>
+    <div id="quick-actions" class="chip-row" role="group" aria-label="Tác vụ nhanh"></div>
     <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
-    <textarea id="prompt" maxlength="2400" aria-describedby="mode-note" placeholder="Ví dụ: Đổi chiếc cốc bên trái sang xanh cobalt"></textarea>
+    <textarea id="prompt" maxlength="2400" placeholder="Ví dụ: Đổi chiếc cốc bên trái sang xanh cobalt"></textarea>
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
-    <p id="mode-note">Kết quả nằm trên layer có mask.</p>
-    <div id="edge-controls">
-      <sp-checkbox id="selection-guide" checked title="Gửi bản đồ đen trắng để model định vị vùng chỉnh">Bản đồ vùng chọn</sp-checkbox>
-      <sp-checkbox id="edge-blend" checked title="Cân màu nhẹ và làm mềm ở phía trong vùng chọn">Hòa mép</sp-checkbox>
+    <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>
+    <div id="variant-row" class="row">
+      <span class="field-label" id="variant-label">Biến thể</span>
+      <div id="variant-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="variant-label"></div>
+      <span id="variant-estimate">≈ 1:15</span>
     </div>
     <div id="actions" class="row">
-      <sp-button id="submit" variant="cta">Sửa vùng chọn</sp-button>
+      <sp-button id="submit" variant="cta" title="⌘/Ctrl + Enter">Sửa vùng chọn</sp-button>
     </div>
     <div id="job-state" hidden style="display: none">
       <div class="row">
         <span id="job-title">Đang xử lý ảnh</span>
-        <span id="elapsed" aria-label="Thời gian đã chạy">0:00</span>
+        <span id="elapsed" aria-label="Tiến độ và thời gian đã chạy">0% · 0:00</span>
         <sp-action-button id="cancel" quiet disabled>Hủy</sp-action-button>
       </div>
-      <sp-progressbar id="progress" indeterminate aria-label="Tác vụ ảnh đang chạy"></sp-progressbar>
+      <span id="job-phase" role="status"></span>
+      <sp-progressbar id="progress" max="100" value="0" aria-label="Tiến độ tác vụ ảnh"></sp-progressbar>
     </div>
-    <p id="status" role="status"></p>
+    <div id="status-row" class="row">
+      <p id="status" role="status"></p>
+      <sp-action-button id="status-action" hidden></sp-action-button>
+      <sp-action-button id="status-more" quiet hidden aria-expanded="false">Chi tiết</sp-action-button>
+    </div>
+    <p id="status-details" hidden></p>
   </div>
   <script src="panel.js"></script>
 </body>

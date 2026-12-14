@@ -181,7 +181,7 @@ export async function withCodex(workspace, run, signal) {
 
 export function requireChatGPT(account) {
   if (account?.type !== 'chatgpt') {
-    throw new Error('Cần đăng nhập ChatGPT. Chạy node probe.mjs login trước.');
+    throw new Error('Cần đăng nhập ChatGPT. Mở Cài đặt → Đăng nhập ChatGPT trong panel.');
   }
 }
 
