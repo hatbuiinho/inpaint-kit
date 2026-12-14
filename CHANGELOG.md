@@ -1,5 +1,8 @@
 # Thay đổi
 
+## 0.6.3
+- Panel báo khi plugin đang chạy cũ hơn Connector (chưa khởi động lại Photoshop hoặc trình cài của Adobe lỗi), kèm nút Cài lại plugin.
+
 ## 0.6.2
 - Sửa lỗi trên Windows: "Sửa vùng chọn" tạo xong ảnh nhưng không chèn được layer (Incorrect type for typedarray).
 

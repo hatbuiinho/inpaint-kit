@@ -1346,6 +1346,10 @@ async function checkConnection(session) {
     return 'Connector đang dùng bản cũ. Khởi động lại Connector để chọn model và effort.';
   }
   if (reply.auth === 'chatgpt') {
+    if (pluginBehind()) {
+      return { text: 'Plugin ' + pluginVersion() + ' chưa lên ' + account.connectorVersion + '. Khởi động lại Photoshop hoặc cài lại plugin.',
+        action: { label: 'Cài lại plugin', onClick: reinstallPlugin } };
+    }
     return connectorOutdated()
       ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
       : '';
@@ -1837,6 +1841,28 @@ function versionBelow(version, minimum) {
   return false;
 }
 
+// The Connector installs the plugin on update, but Photoshop keeps running the old plugin
+// until it restarts (or until the .ccx is installed by hand when Adobe's installer failed).
+function pluginBehind() {
+  const plugin = pluginVersion();
+  return connectorState === 'ready' && Boolean(account?.connectorVersion) && plugin !== '?' &&
+    versionBelow(plugin, account.connectorVersion);
+}
+
+async function reinstallPlugin() {
+  const info = await readConnectorInfo();
+  if (!info?.appDir) {
+    showStatus('Không tìm thấy thư mục Connector. Tải bộ cài mới nhất và chạy lại.');
+    return;
+  }
+  const separator = info.appDir.includes('\\') ? '\\' : '/';
+  const path = info.appDir.replace(/[\\/]+$/, '') + separator + 'plugin.ccx';
+  const failure = await shell.openPath(path, 'Mở file plugin để Creative Cloud cài đặt');
+  showStatus(failure
+    ? 'Không mở được ' + path + ': ' + failure
+    : 'Creative Cloud đang cài plugin ' + account.connectorVersion + '. Xong thì khởi động lại Photoshop.');
+}
+
 function connectorOutdated() {
   return connectorState === 'ready' && (!account?.connectorVersion || versionBelow(account.connectorVersion, minConnectorVersion));
 }
@@ -1851,9 +1877,17 @@ function renderVersion() {
   card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Connector'),
     el('span', { class: 'kv-value' }, connector, account?.installed === false ? el('span', { class: 'badge' }, 'mã nguồn') : null)));
   const info = appUpdateInfo;
+  const behind = pluginBehind();
   if (info?.latest) {
+    const state = info.newer ? el('span', { class: 'badge ok' }, 'có bản mới')
+      : behind ? el('span', { class: 'badge warn' }, 'plugin chưa cập nhật') : ' · đang dùng';
     card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Mới nhất'),
-      el('span', { class: 'kv-value' }, info.latest, info.newer ? el('span', { class: 'badge ok' }, 'có bản mới') : ' · đang dùng')));
+      el('span', { class: 'kv-value' }, info.latest, state)));
+  }
+  if (behind) {
+    card.appendChild(el('span', { class: 'card-note warn' },
+      'Plugin đang chạy ' + pluginVersion() + ' nhưng Connector đã lên ' + account.connectorVersion +
+      '. Khởi động lại Photoshop. Nếu vẫn thấy bản cũ, bấm Cài lại plugin rồi khởi động lại Photoshop.'));
   }
   if (connectorOutdated()) {
     card.appendChild(el('span', { class: 'card-note warn' },
@@ -1869,6 +1903,7 @@ function renderVersion() {
   }
   if (info?.newer && info.blocker) card.appendChild(el('span', { class: 'card-note warn' }, info.blocker));
   const actions = el('div', { class: 'card-actions' });
+  if (behind) actions.appendChild(cardButton('Cài lại plugin', reinstallPlugin, { cta: true, disabled: busy }));
   const canUpdate = connectorState === 'ready' && account?.connectorVersion;
   if (info?.newer && !info.blocker && canUpdate) {
     actions.appendChild(cardButton('Cập nhật lên ' + info.latest, () => updateApp('update'), { cta: true, disabled: busy }));
