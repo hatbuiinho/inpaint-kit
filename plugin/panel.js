@@ -4,6 +4,7 @@ const { shell } = require('uxp');
 const stylePresets = require('./presets.js');
 const { morphMask, chamferDistances, NONZERO } = require('./edge-blend.js');
 const colorMatch = require('./color-match.js');
+const psTools = require('./ps-tools.js');
 const byId = id => document.getElementById(id);
 const profile = 'sRGB IEC61966-2.1';
 const connectionKey = 'ttpq.connection-folder.v1';
@@ -17,6 +18,7 @@ let busy = false;
 let activeJob;
 let cancelRequested = false;
 let editMode = true;
+let toolsMode = false;
 let selectedPreset = '';
 let presetChoices = [];
 let models = [];
@@ -74,7 +76,7 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'copy-image': 90_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
 
 async function call(payload, session, hooks) {
   const target = session ?? await findSession();
@@ -83,7 +85,7 @@ async function call(payload, session, hooks) {
   let queued = false;
   try {
     if (payload.type === 'image') {
-      const roles = references.map(reference => reference.role ?? '');
+      const roles = payload.referenceRoles ?? references.map(reference => reference.role ?? '');
       const needsGuidance = payload.selectionGuide || payload.aspectRatio || roles.some(Boolean);
       if ((needsGuidance || references.length) && target.name !== connectedSession) await checkConnection(target);
       if (needsGuidance && !imageGuidance) {
@@ -313,6 +315,65 @@ async function saveSelectionChannel(doc) {
   }
 }
 
+// Photoshop trims empty margins. Read at document resolution so the trimmed
+// pixels can be placed back in the exact crop before generating the JPEG.
+async function encodeTransparentCrop(pixels, crop) {
+  const { left, top, right, bottom } = pixels.sourceBounds;
+  const { width, height, components } = pixels.imageData;
+  if (pixels.level || width !== right - left || height !== bottom - top ||
+      left < crop.left || top < crop.top || right > crop.right || bottom > crop.bottom ||
+      (components !== 3 && components !== 4)) {
+    throw new Error('Không xác định được vị trí ảnh gốc trong vùng cắt.');
+  }
+  const cropWidth = crop.right - crop.left;
+  const cropHeight = crop.bottom - crop.top;
+  const scale = Math.min(1, modelInputSide / Math.max(cropWidth, cropHeight));
+  const outWidth = Math.max(1, Math.round(cropWidth * scale));
+  const outHeight = Math.max(1, Math.round(cropHeight * scale));
+  const source = await pixels.imageData.getData({ chunky: true });
+  const rgb = new Uint8Array(outWidth * outHeight * 3);
+  const transparency = new Uint8Array(cropWidth * cropHeight);
+  // Average into the model crop and track transparency at document resolution
+  // so feathering can keep empty canvas fully covered.
+  for (let y = 0; y < outHeight; y++) {
+    const fromY = Math.floor(y * cropHeight / outHeight);
+    const toY = Math.floor((y + 1) * cropHeight / outHeight);
+    for (let x = 0; x < outWidth; x++) {
+      const fromX = Math.floor(x * cropWidth / outWidth);
+      const toX = Math.floor((x + 1) * cropWidth / outWidth);
+      let red = 0, green = 0, blue = 0;
+      for (let sy = fromY; sy < toY; sy++) {
+        const docY = sy + crop.top;
+        for (let sx = fromX; sx < toX; sx++) {
+          const docX = sx + crop.left;
+          const inside = docX >= left && docX < right && docY >= top && docY < bottom;
+          const offset = ((docY - top) * width + docX - left) * components;
+          const alpha = inside ? (components === 4 ? source[offset + 3] : 255) : 0;
+          const index = sy * cropWidth + sx;
+          transparency[index] = 255 - alpha;
+          const matte = 128 * (255 - alpha);
+          red += alpha ? source[offset] * alpha + matte : matte;
+          green += alpha ? source[offset + 1] * alpha + matte : matte;
+          blue += alpha ? source[offset + 2] * alpha + matte : matte;
+        }
+      }
+      const divisor = (toX - fromX) * (toY - fromY) * 255;
+      const offset = (y * outWidth + x) * 3;
+      rgb[offset] = Math.round(red / divisor);
+      rgb[offset + 1] = Math.round(green / divisor);
+      rgb[offset + 2] = Math.round(blue / divisor);
+    }
+  }
+  const imageData = await createImageData(rgb, {
+    width: outWidth, height: outHeight, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
+  });
+  try {
+    return { square: await encodeSquareCrop(imageData), transparency };
+  } finally {
+    imageData.dispose();
+  }
+}
+
 async function captureSelection({ withGuide, context, maskAmount }) {
   return core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở ảnh cần sửa trong Photoshop.');
@@ -354,31 +415,47 @@ async function captureSelection({ withGuide, context, maskAmount }) {
     let covered = false;
     for (let index = 0; index < coverage.length && !covered; index++) covered = coverage[index] !== 0;
     if (!covered) throw new Error('Vùng chọn trống sau khi thu nhỏ mask.');
-    const pixels = await imaging.getPixels({
+    const pixelOptions = {
       documentID: doc.id, sourceBounds: crop,
+      colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: false,
+    };
+    const preview = await imaging.getPixels({
+      ...pixelOptions,
       targetSize: cropWidth >= cropHeight
         ? { width: Math.min(side, modelInputSide) }
         : { height: Math.min(side, modelInputSide) },
-      colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: true,
     });
+    let transparent;
+    let square;
+    let transparency;
     try {
-      const scale = 2 ** (pixels.level ?? 0);
-      if (Object.keys(crop).some(key => Math.abs(pixels.sourceBounds[key] * scale - crop[key]) >= scale)) {
-        throw new Error('Vùng cắt có phần trống. Bản thử cần ảnh nền phủ hết vùng cắt.');
+      const scale = 2 ** (preview.level ?? 0);
+      transparent = Object.keys(crop).some(key => Math.abs(preview.sourceBounds[key] * scale - crop[key]) >= scale);
+      if (!transparent && preview.imageData.components === 4) {
+        const rgba = await preview.imageData.getData({ chunky: true });
+        for (let index = 3; index < rgba.length && !transparent; index += 4) transparent = rgba[index] !== 255;
       }
-      const square = await encodeSquareCrop(pixels.imageData);
-      const x = Math.round(100 * (square.left + (bounds.left + bounds.right - 2 * left) * square.width / (2 * cropWidth)) / square.side);
-      const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
-      const selection = {
-        id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage,
-        selectionWidth: width, selectionHeight: height,
-      };
-      if (withGuide) selection.guide = await encodeSelectionGuide(selection);
-      await saveSelectionChannel(doc);
-      return selection;
+      if (!transparent) square = await encodeSquareCrop(preview.imageData);
     } finally {
-      pixels.imageData.dispose();
+      preview.imageData.dispose();
     }
+    if (transparent) {
+      const pixels = await imaging.getPixels(pixelOptions);
+      try {
+        ({ square, transparency } = await encodeTransparentCrop(pixels, crop));
+      } finally {
+        pixels.imageData.dispose();
+      }
+    }
+    const x = Math.round(100 * (square.left + (bounds.left + bounds.right - 2 * left) * square.width / (2 * cropWidth)) / square.side);
+    const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
+    const selection = {
+      id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage, transparency,
+      selectionWidth: width, selectionHeight: height,
+    };
+    if (withGuide || transparent) selection.guide = await encodeSelectionGuide(selection);
+    await saveSelectionChannel(doc);
+    return selection;
   }, { commandName: 'InpaintKit: Đọc vùng chọn' });
 }
 
@@ -547,6 +624,12 @@ async function importImage(bytes, selection, generation) {
           lap('read');
           let report;
           ({ imageData: protectedPixels, report } = await harmonizeResult(pixels.imageData, coverage, original, options));
+          if (selection.transparency && options.soften) {
+            for (let index = 0; index < coverage.length; index++) {
+              const floor = Math.round(selection.coverage[index] * selection.transparency[index] / 255);
+              coverage[index] = Math.max(coverage[index], floor);
+            }
+          }
           summary = colorMatch.describeReport(report);
           Object.assign(timings, report.timings);
           mark = Date.now();
@@ -597,8 +680,10 @@ async function run(action) {
   busy = true;
   const buttons = ['connect', 'edit', 'generate', 'submit', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
     'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
-    'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset'].map(byId)
-    .concat(variantButtons, quickButtons);
+    'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
+    'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
+    'cmyk-profile', 'cmyk-intent', 'swap-mode', 'swap-profile', 'swap-action', 'fill-action'].map(byId)
+    .concat(variantButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
   syncReferenceControls();
@@ -613,6 +698,7 @@ async function run(action) {
   } finally {
     for (const button of buttons) button.disabled = false;
     busy = false;
+    if (toolsMode) renderToolsDocument();
     renderHistory();
     syncModelControls();
     syncReferenceControls();
@@ -726,21 +812,23 @@ function startProgress(images, startedAt) {
 
 async function createImage(edit) {
   const instruction = (byId('prompt').value ?? '').trim();
-  if (!instruction) throw new Error('Nhập mô tả ảnh.');
+  const selectionAction = edit ? activeSelectionAction : '';
+  const swap = selectionAction === 'swap';
+  const fill = selectionAction === 'fill';
+  const targetIndex = swap ? references.findIndex(ref => ref.key === swapProfileKey && ref.character) : -1;
+  if (swap && targetIndex < 0) throw new Error('Chọn profile đích hoặc gõ @ để thêm profile nhân vật.');
+  if (!swap && !fill && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
+  const swapMode = byId('swap-mode').selectedIndex === 1 ? 1 : 0;
+  const swapTarget = references[targetIndex];
   if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
   byId('prompt').blur?.();
   const withGuide = byId('selection-guide').checked;
-  const blend = {
-    colorMatch: byId('color-match').checked,
-    align: byId('align-result').checked,
-    grain: byId('grain-match').checked,
-  };
   const softenEdges = byId('edge-blend').checked;
-  const quick = edit ? quickActions.find(item => item.id === activeQuickAction) : undefined;
-  const shadow = quick?.shadow ?? byId('cast-shadow').checked;
+  const shadow = !swap && Boolean(instruction) && byId('cast-shadow').checked;
   const context = Number(byId('context-amount').value) / 100;
-  const maskAmount = Math.max(Number(byId('mask-amount').value), quick?.minMask ?? -Infinity);
+  const maskAmount = Number(byId('mask-amount').value);
   const variantCount = edit ? variantChoice : 1;
+  if (edit) await ensureRgbDocument('Sửa vùng chọn');
   let generation;
   if (!edit) {
     const ratioIndex = byId('aspect-ratio').selectedIndex;
@@ -759,7 +847,7 @@ async function createImage(edit) {
   const startedAt = Date.now();
   const actions = byId('actions');
   const jobState = byId('job-state');
-  const title = edit ? 'Sửa vùng chọn' : 'Tạo ảnh mới';
+  const title = edit ? selectionActionLabels[selectionAction] : 'Tạo ảnh mới';
   showStatus('');
   setStage(edit ? 'Đang đọc vùng chọn…' : 'Đang chuẩn bị yêu cầu…');
   byId('job-title').textContent = title;
@@ -776,12 +864,12 @@ async function createImage(edit) {
   try {
     // Let the panel render before Photoshop takes modal control to read pixels.
     if (edit) await new Promise(resolve => setTimeout(resolve, 32));
-    let prompt = stylePresets.compose(instruction, selectedPreset);
-    const profiles = references.flatMap((reference, index) => reference.character && reference.role === 'subject'
-      ? [`${JSON.stringify(reference.character)} uses Reference ${index + 1} for character identity, distinguishing features, clothing, and visible head-to-body proportions. Do not use the profile image for framing or overall scale.`]
+    const profiles = references.flatMap((reference, index) => index !== targetIndex && reference.character && reference.role === 'subject'
+      ? [JSON.stringify(reference.character) + ' uses Reference ' + (index + 1) + ' for character identity, distinguishing features, clothing, and visible head-to-body proportions. Do not use the profile image for framing or overall scale.']
       : []);
-    if (profiles.length) prompt += '\n\nCharacter profile bindings:\n' + profiles.join('\n');
+    const profileBindings = profiles.length ? '\n\nCharacter profile bindings:\n' + profiles.join('\n') : '';
     if (!edit) {
+      const prompt = stylePresets.compose(instruction, selectedPreset) + profileBindings;
       setStage('Đang gửi yêu cầu đến Connector…');
       progress.beginImage(0);
       const bytes = await call({ type: 'image', prompt, aspectRatio: generation.ratio ?? undefined, model: modelId || null, effort: effort || null });
@@ -802,15 +890,28 @@ async function createImage(edit) {
     } catch (error) {
       throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
     }
+    const request = swapTarget
+      ? characterSwapPrompt(instruction, swapTarget.character, targetIndex + 1, swapMode)
+      : selectionEditPrompt(instruction, fill);
+    const canvasContext = selection.transparency
+      ? (fill ? transparentCanvasPrompt + ' Lấp phần trống nằm trong vùng chỉnh sửa và nối liền với ảnh gốc. ' : transparentCanvasPrompt + ' ')
+      : '';
+    const prompt = stylePresets.compose(request, swapTarget || !instruction ? '' : selectedPreset) +
+      (instruction || swapTarget ? profileBindings : '');
+    const opaque = !selection.transparency;
     selection.blend = {
-      ...blend,
+      colorMatch: opaque && byId('color-match').checked,
+      align: opaque && byId('align-result').checked,
+      grain: opaque && byId('grain-match').checked,
       soften: softenEdges
         ? Math.min(24, Math.floor(Math.min(selection.selectionWidth, selection.selectionHeight) * 0.035)) : 0,
     };
     const payload = {
       source: selection.square.source,
       selectionGuide: selection.guide,
-      prompt: editPrompt(selection, prompt, shadow),
+      prompt: editPrompt(selection, canvasContext + prompt, shadow),
+      // The swap prompt defines exactly which traits to take from the target profile.
+      ...(swapTarget ? { referenceRoles: references.map((ref, index) => index === targetIndex ? '' : ref.role ?? '') } : {}),
     };
     const layerIds = [];
     let message = '';
@@ -836,7 +937,7 @@ async function createImage(edit) {
       setStage('Đang khớp màu và đặt layer…');
       const importStart = Date.now();
       const result = await importImage(bytes, selection, {
-        layerName: variantCount > 1 ? 'InpaintKit · Biến thể ' + (index + 1) : undefined,
+        layerName: variantCount > 1 ? 'InpaintKit · Biến thể ' + (index + 1) : 'InpaintKit · ' + title,
       });
       timing.import += Date.now() - importStart;
       timing.steps = result.timings;
@@ -849,21 +950,21 @@ async function createImage(edit) {
       message = 'Đã thêm ' + layerIds.length + ' biến thể vào group "InpaintKit · Biến thể"; bật từng layer để so sánh. ' + message;
     }
     const total = finished();
-    rememberRun(instruction, true, total);
+    rememberRun(instruction, true, total,
+      swapTarget ? { key: swapTarget.key, name: swapTarget.character, mode: swapMode } : undefined, fill);
     const seconds = value => (value / 1000).toFixed(1) + ' s';
     const crop = selection.crop;
     console.log('[TTPQ AI Studio] Thời gian', {
       crop: (crop.right - crop.left) + 'x' + (crop.bottom - crop.top), variants: layerIds.length,
       capture: timing.capture, model: timing.model, import: timing.import, lastImportSteps: timing.steps,
     });
-    setQuickAction('');
     const headline = layerIds.length > 1 ? 'Đã thêm ' + layerIds.length + ' biến thể vào group.' : 'Đã thêm layer có mask.';
     return {
       text: '✓ Xong sau ' + clock(total) + ' · ' + headline + (stopped ? ' ⚠ Có biến thể lỗi.' : ''),
       details: message + stopped + '\n⏱ Đọc vùng chọn ' + seconds(timing.capture) + ' · GPT Image ' + seconds(timing.model) +
         (layerIds.length > 1 ? ' (' + layerIds.length + ' lượt)' : '') + ' · Khớp màu và ghép ' + seconds(timing.import) +
         '\nVùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' + Math.round(context * 100) +
-        '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px' + (quick ? ' · ' + quick.label : ''),
+        '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px',
     };
   } finally {
     progress.stop();
@@ -886,9 +987,18 @@ function loadHistory() {
   }
 }
 
-function rememberRun(prompt, edit, duration) {
-  const items = loadHistory().filter(item => item.prompt !== prompt || item.edit !== edit);
-  items.unshift({ prompt, edit, time: Date.now(), duration });
+function historySelectionAction(item) {
+  if (item.swap) return 'swap';
+  if (item.fill || item.expand || (item.edit && !item.prompt.trim())) return 'fill';
+  return '';
+}
+
+function rememberRun(prompt, edit, duration, swap, fill = false) {
+  const entry = { prompt, edit, time: Date.now(), duration, swap, ...(fill ? { fill } : {}) };
+  const items = loadHistory().filter(item =>
+    item.prompt !== prompt || item.edit !== edit || item.swap?.key !== swap?.key || item.swap?.mode !== swap?.mode ||
+    historySelectionAction(item) !== historySelectionAction(entry));
+  items.unshift(entry);
   localStorage.setItem(historyKey, JSON.stringify(items.slice(0, historyLimit)));
   renderHistory();
 }
@@ -904,16 +1014,25 @@ function renderHistory() {
     const button = document.createElement('sp-action-button');
     button.setAttribute('class', 'recent-chip');
     button.setAttribute('quiet', '');
-    const short = item.prompt.length > 42 ? item.prompt.slice(0, 42) + '…' : item.prompt;
+    const action = historySelectionAction(item);
+    const actionLabel = item.swap ? 'Đổi thành ' + item.swap.name : item.expand ? 'Mở rộng cảnh'
+      : action === 'fill' ? selectionActionLabels.fill : '';
+    const label = [actionLabel, item.prompt].filter(Boolean).join(' · ') || 'Điền theo cảnh';
+    const short = label.length > 42 ? label.slice(0, 42) + '…' : label;
     const took = Number.isFinite(item.duration) ? clock(item.duration) + ' · ' : '';
     button.textContent = '↻ ' + took + short;
     const when = new Date(item.time);
     const stamp = String(when.getHours()).padStart(2, '0') + ':' + String(when.getMinutes()).padStart(2, '0');
-    button.setAttribute('title', stamp + ' · Dùng lại: ' + item.prompt);
+    button.setAttribute('title', stamp + ' · Dùng lại: ' + label);
     button.disabled = busy;
     button.addEventListener('click', () => {
       if (busy) return;
-      byId('prompt').value = item.prompt;
+      if (item.swap) {
+        swapProfileKey = item.swap.key;
+        byId('swap-mode').selectedIndex = item.swap.mode;
+      }
+      setSelectionAction(action);
+      byId('prompt').value = item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
       byId('prompt').focus?.();
     });
     list.appendChild(button);
@@ -1050,6 +1169,276 @@ async function recolorActiveLayer() {
       below?.imageData.dispose();
     }
   }, { commandName: 'InpaintKit: Hòa màu lại' });
+}
+
+// ---- RGB 8 bit ----
+// Editing and recoloring read and write 8-bit RGB pixels. Other modes are converted the way
+// Image > Mode does it, after the user confirms (or automatically when they chose so).
+const autoRgbKey = 'ttpq.auto-rgb.v1';
+
+function renderToolsDocument() {
+  const doc = app.documents.length ? app.activeDocument : null;
+  byId('tools-document').textContent = doc
+    ? doc.title + ' · ' + doc.width + '×' + doc.height + ' px · ' + psTools.describeMode(doc) + (psTools.isRgb8(doc) ? '' : ' (cần RGB 8 bit để sửa)')
+    : 'Chưa mở ảnh';
+  byId('tool-rgb').disabled = busy || !doc || psTools.isRgb8(doc);
+  renderCmyk(doc);
+}
+
+async function confirmRgb(doc, purpose) {
+  const notes = psTools.conversionNotes(doc);
+  byId('rgb-dialog-text').textContent = purpose + ' cần ảnh RGB 8 bit. "' + doc.title + '" đang là ' + psTools.describeMode(doc) +
+    '.\n' + (notes.length ? notes.join('\n') + '\n' : '') + 'Thao tác thành một bước History, hoàn tác được bằng Ctrl/Cmd+Z.';
+  byId('rgb-dialog-auto').checked = false;
+  const answer = await byId('rgb-dialog').uxpShowModal({ title: 'Chuyển sang RGB 8 bit', resize: 'none' });
+  if (answer !== 'ok') return false;
+  if (byId('rgb-dialog-auto').checked) {
+    localStorage.setItem(autoRgbKey, '1');
+    byId('auto-rgb').checked = true;
+  }
+  return true;
+}
+
+async function convertDocument(doc) {
+  await core.executeAsModal(context => psTools.convertToRgb8(doc, context), { commandName: 'Chuyển sang RGB 8 bit' });
+  renderToolsDocument();
+}
+
+async function ensureRgbDocument(purpose) {
+  if (!app.documents.length) return;
+  const doc = app.activeDocument;
+  if (psTools.isRgb8(doc)) return;
+  const from = psTools.describeMode(doc);
+  // CMYK was chosen on purpose for print: always ask before undoing it.
+  const ask = localStorage.getItem(autoRgbKey) !== '1' || psTools.isCmyk(doc);
+  if (ask && !await confirmRgb(doc, purpose)) {
+    throw new Error(purpose + ' cần ảnh RGB 8 bit; đã giữ nguyên ' + from + '.');
+  }
+  await convertDocument(doc);
+  showStatus('Đã chuyển "' + doc.title + '" từ ' + from + ' sang RGB 8 bit.');
+}
+
+async function convertActiveToRgb() {
+  if (!app.documents.length) throw new Error('Mở ảnh trong Photoshop trước.');
+  const doc = app.activeDocument;
+  if (psTools.isRgb8(doc)) return 'Ảnh đã là RGB 8 bit.';
+  const from = psTools.describeMode(doc);
+  if (!await confirmRgb(doc, 'Chuyển chế độ màu')) return 'Đã giữ nguyên ' + from + '.';
+  await convertDocument(doc);
+  return '✓ Đã chuyển "' + doc.title + '" từ ' + from + ' sang RGB 8 bit.';
+}
+
+// ---- CMYK for print ----
+// Convert to Profile with a press profile. "Kiểm tra màu" converts a small flattened copy and back
+// to measure which areas change; converting always shows that measurement before it starts.
+const cmykKey = 'ttpq.cmyk.v1';
+const cmykChoices = psTools.cmykProfiles.concat([{
+  name: 'Profile khác…', custom: true,
+  hint: 'Profile .icc của nhà in phải cài vào máy trước (macOS: ~/Library/ColorSync/Profiles; Windows: chuột phải file .icc → Install Profile), rồi gõ đúng tên hiện trong Photoshop.',
+}]);
+const cmykIntentKeys = ['relative', 'perceptual'];
+const cmykSettings = { profile: 0, custom: '', intent: 'relative', blackPoint: true, keepCopy: false };
+try { Object.assign(cmykSettings, JSON.parse(localStorage.getItem(cmykKey) || '{}')); } catch { /* defaults */ }
+let cmykPreview = null;
+
+function saveCmykSettings() {
+  localStorage.setItem(cmykKey, JSON.stringify(cmykSettings));
+}
+
+function cmykOptions() {
+  const choice = cmykChoices[cmykSettings.profile] ?? cmykChoices[0];
+  return {
+    profile: choice.custom ? cmykSettings.custom.trim() : choice.name,
+    intent: cmykSettings.intent, blackPoint: cmykSettings.blackPoint, keepCopy: cmykSettings.keepCopy,
+  };
+}
+
+// A measurement stays valid while the document, its History state and the settings are unchanged.
+function cmykPreviewKey(doc, options) {
+  let state = '';
+  try { state = doc.activeHistoryState?.id ?? ''; } catch { /* unknown */ }
+  return [doc.id, state, options.profile, options.intent, options.blackPoint].join('|');
+}
+
+function currentCmykPreview(doc) {
+  return doc && cmykPreview?.key === cmykPreviewKey(doc, cmykOptions()) ? cmykPreview.result : null;
+}
+
+function renderCmyk(doc) {
+  const choice = cmykChoices[cmykSettings.profile] ?? cmykChoices[0];
+  byId('cmyk-custom').hidden = !choice.custom;
+  byId('cmyk-profile-hint').textContent = choice.hint;
+  byId('cmyk-intent-hint').textContent = psTools.intents[cmykSettings.intent]?.hint ?? '';
+  const blocker = doc ? psTools.cmykBlocker(doc) : 'Chưa mở ảnh.';
+  const preview = currentCmykPreview(doc);
+  const report = byId('cmyk-report');
+  report.hidden = !blocker && !preview;
+  report.textContent = blocker && doc ? blocker : preview ? psTools.describePreview(preview) : '';
+  const usable = !busy && !blocker && !!cmykOptions().profile;
+  byId('cmyk-check').disabled = !usable;
+  byId('cmyk-convert').disabled = !usable;
+  byId('cmyk-select').hidden = !preview || preview.visible === 0;
+  byId('cmyk-select').disabled = busy;
+  byId('cmyk-profile').disabled = busy;
+  byId('cmyk-intent').disabled = busy;
+}
+
+function activeCmykSource() {
+  if (!app.documents.length) throw new Error('Mở ảnh trong Photoshop trước.');
+  const doc = app.activeDocument;
+  const blocker = psTools.cmykBlocker(doc);
+  if (blocker) throw new Error(blocker);
+  const options = cmykOptions();
+  if (!options.profile) throw new Error('Gõ tên profile CMYK đã cài trên máy.');
+  return { doc, options };
+}
+
+async function measureCmyk(doc, options) {
+  const known = currentCmykPreview(doc);
+  if (known) return known;
+  showStatus('Đang thử chuyển trên một bản sao thu nhỏ để đo màu…');
+  let result;
+  try {
+    result = await core.executeAsModal(() => psTools.previewCmyk(doc, options), { commandName: 'Kiểm tra màu CMYK' });
+  } catch (error) {
+    throw new Error('Không thử chuyển được với profile "' + options.profile + '": ' + (error?.message || error) +
+      '. Kiểm tra profile đã được cài trên máy chưa.');
+  }
+  cmykPreview = { key: cmykPreviewKey(doc, options), result };
+  return result;
+}
+
+async function checkCmykColors() {
+  const { doc, options } = activeCmykSource();
+  const preview = await measureCmyk(doc, options);
+  return (preview.visible === 0 ? '✓ ' : '') + psTools.describePreview(preview) +
+    (preview.visible > 0 ? ' Bấm "Chọn vùng đổi màu" để xem và chỉnh trước khi chuyển.' : '');
+}
+
+async function selectCmykShift() {
+  const { doc, options } = activeCmykSource();
+  const preview = await measureCmyk(doc, options);
+  if (preview.visible === 0) return 'Không có vùng nào đổi màu thấy được.';
+  await core.executeAsModal(() => psTools.selectShifted(doc, preview), { commandName: 'Chọn vùng đổi màu khi in' });
+  // Selecting adds a History state; keep the measurement, the pixels did not change.
+  cmykPreview = { key: cmykPreviewKey(doc, options), result: preview };
+  return 'Đã chọn các vùng sẽ đổi màu khi in. Có thể giảm Saturation/Vibrance ở đó rồi kiểm tra lại.';
+}
+
+async function convertActiveToCmyk() {
+  const { doc, options } = activeCmykSource();
+  const from = psTools.describeMode(doc);
+  const preview = await measureCmyk(doc, options);
+  const intent = psTools.intents[options.intent]?.name ?? options.intent;
+  const layered = Array.from(doc.layers).length > 1;
+  byId('cmyk-dialog-text').textContent = '"' + doc.title + '" (' + from + ') → CMYK theo profile ' + options.profile +
+    ', ' + intent + (options.blackPoint ? ' + Black Point Compensation' : '') + '.\n\n' + psTools.describePreview(preview) +
+    '\n\n' + (layered ? 'Layer được giữ nguyên; adjustment layer và blend mode có thể trông khác trong CMYK.\n' : '') +
+    'Tạo ảnh và sửa vùng chọn chỉ chạy trên RGB: dùng chúng sau đó sẽ phải chuyển ngược lại.\n' +
+    'Thao tác thành một bước History, hoàn tác được bằng Ctrl/Cmd+Z.' +
+    (options.keepCopy ? '\nMột bản RGB gốc sẽ được mở thành tài liệu riêng.' : '');
+  const answer = await byId('cmyk-dialog').uxpShowModal({ title: 'Chuyển sang CMYK', resize: 'none' });
+  if (answer !== 'ok') return 'Đã giữ nguyên ' + from + '.';
+  const result = await core.executeAsModal(context => psTools.convertToCmyk(doc, options, context),
+    { commandName: 'Chuyển sang CMYK' });
+  cmykPreview = null;
+  return '✓ Đã chuyển "' + doc.title + '" sang CMYK (' + options.profile + ').' +
+    (result.backup ? ' Bản RGB gốc: "' + result.backup + '".' : '');
+}
+
+// ---- Codex · Photoshop ----
+// Codex runs in the Connector with a fixed set of Photoshop tools. Each tool call arrives in
+// the job folder as tool-<n>.json; the panel runs it here and writes tool-<n>.result.json.
+let pendingPlan = null;
+
+async function decidePlan(approve) {
+  const plan = pendingPlan;
+  if (!plan) return;
+  pendingPlan = null;
+  byId('agent-plan').hidden = true;
+  setStage(approve ? 'Codex đang thực hiện…' : 'Đang hủy kế hoạch…');
+  const file = await plan.job.createFile('decision', { overwrite: true });
+  await file.write(approve ? 'approve' : 'reject');
+}
+
+async function runPhotoshopAgent() {
+  const prompt = (byId('prompt').value ?? '').trim();
+  if (!prompt) throw new Error('Nhập yêu cầu cho Codex.');
+  if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
+  const session = await findSession();
+  if (!account?.photoshopAgent) await checkConnection(session).catch(() => {});
+  if (!account?.photoshopAgent) throw new Error('Connector chưa hỗ trợ Codex · Photoshop. Cập nhật trong Cài đặt → Phiên bản.');
+  if (account.auth !== 'chatgpt') {
+    const error = new Error('Cần đăng nhập ChatGPT để dùng Codex.');
+    error.needsLogin = true;
+    throw error;
+  }
+  byId('prompt').blur?.();
+  const startedAt = Date.now();
+  const actions = byId('actions');
+  const jobState = byId('job-state');
+  byId('job-title').textContent = 'Codex · Photoshop';
+  setStage('Đang khởi động Codex…');
+  showStatus('');
+  actions.hidden = true;
+  actions.style.display = 'none';
+  jobState.hidden = false;
+  jobState.style.display = 'flex';
+  const timer = setInterval(() => { byId('elapsed').textContent = clock(Date.now() - startedAt); }, 500);
+  const handled = new Set();
+  const runState = { undo: null, changed: false };
+  let steps = 0;
+  try {
+    const reply = await call({
+      type: 'ps-agent', prompt, confirm: byId('agent-confirm').checked, model: modelId || null, effort: effort || null,
+    }, session, {
+      async onPoll(names, job) {
+        if (names.has('submitted') && !steps && !pendingPlan) setStage('Codex đang xem tài liệu…');
+        for (const name of names) {
+          const match = /^tool-(\d+)\.json$/.exec(name);
+          if (!match || handled.has(name)) continue;
+          handled.add(name);
+          if (names.has('tool-' + match[1] + '.result.json')) continue;
+          const request = JSON.parse(await (await job.getEntry(name)).read());
+          setStage('Codex: ' + psTools.toolLabel(request.tool) + '…');
+          let result;
+          try {
+            result = { ok: true, data: await psTools.runTool(request.tool, request.arguments ?? {}, runState) };
+            if (!psTools.readTools.has(request.tool)) steps++;
+          } catch (error) {
+            result = { ok: false, error: errorMessage(error) };
+          }
+          // Write under a temporary name, then rename, so the Connector never reads half a file.
+          const temporary = await job.createFile('tool-' + match[1] + '.partial', { overwrite: true });
+          await temporary.write(JSON.stringify(result));
+          await temporary.moveTo(job, { newName: 'tool-' + match[1] + '.result.json', overwrite: true });
+        }
+        if (names.has('plan.json') && !pendingPlan && !handled.has('plan.json')) {
+          handled.add('plan.json');
+          const { plan } = JSON.parse(await (await job.getEntry('plan.json')).read());
+          pendingPlan = { job };
+          byId('agent-plan-text').textContent = plan || '(Codex không đưa kế hoạch)';
+          byId('agent-plan').hidden = false;
+          setStage('Chờ bạn duyệt kế hoạch…');
+        }
+      },
+    });
+    renderToolsDocument();
+    const time = clock(Date.now() - startedAt);
+    const details = (reply.plan ? 'Kế hoạch:\n' + reply.plan + '\n\n' : '') + 'Các thao tác: ' + ((reply.calls ?? []).map(psTools.toolLabel).join(', ') || 'không có');
+    if (reply.cancelled) return { text: reply.summary, details };
+    const text = '✓ Codex xong sau ' + time + (steps ? ' · ' + steps + ' thao tác' : '') + '. ' + (reply.summary || '');
+    if (!runState.changed) return { text, details };
+    return { text, details, action: { label: 'Hoàn tác', onClick: () => run(() => psTools.undoRun(runState)) } };
+  } finally {
+    clearInterval(timer);
+    pendingPlan = null;
+    byId('agent-plan').hidden = true;
+    jobState.hidden = true;
+    jobState.style.display = 'none';
+    actions.hidden = false;
+    actions.style.display = 'flex';
+  }
 }
 
 // "Chép ảnh": the visible composite of the selection (outside it transparent) or of the whole
@@ -1347,6 +1736,7 @@ function renderReferences() {
     ? 'Có thể chọn ảnh ngay. Dừng rồi mở lại Connector trước khi gửi kèm ảnh.'
     : '';
   syncReferenceControls();
+  renderSwapProfiles();
 }
 
 function loadModels(catalog) {
@@ -1377,23 +1767,26 @@ function updatePresetCount() {
   byId('preset-count').textContent = length + ' / ' + stylePresets.maxStyleLength + ' ký tự';
 }
 
-function setMode(edit) {
-  editMode = edit;
-  byId('edit').setAttribute('aria-pressed', String(edit));
-  byId('generate').setAttribute('aria-pressed', String(!edit));
-  byId('edit-tab').setAttribute('class', edit ? 'mode-tab mode-tab-active' : 'mode-tab');
-  byId('generate-tab').setAttribute('class', edit ? 'mode-tab' : 'mode-tab mode-tab-active');
-  byId('edit').textContent = edit ? '✓ Sửa vùng chọn' : 'Sửa vùng chọn';
-  byId('generate').textContent = edit ? 'Tạo ảnh' : '✓ Tạo ảnh';
-  byId('prompt-label').textContent = edit ? 'Mô tả chỉnh sửa' : 'Mô tả ảnh';
-  byId('prompt').placeholder = edit
-    ? 'Ví dụ: Đổi chiếc cốc bên trái sang xanh cobalt'
-    : 'Ví dụ: Một khung truyện trong sân chùa lúc bình minh';
+// Tabs: Sửa vùng chọn (edit), Tạo ảnh, Công cụ (tools: Photoshop-only tools and Codex · Photoshop).
+function setMode(edit, tools = false) {
+  editMode = edit && !tools;
+  toolsMode = tools;
+  edit = editMode;
+  if (!edit) setSelectionAction('');
+  const tabs = [['edit', edit, 'Sửa vùng chọn'], ['generate', !edit && !tools, 'Tạo ảnh'], ['tools', tools, 'Công cụ']];
+  for (const [id, active, label] of tabs) {
+    byId(id).setAttribute('aria-pressed', String(active));
+    byId(id + '-tab').setAttribute('class', active ? 'mode-tab mode-tab-active' : 'mode-tab');
+    byId(id).textContent = (active ? '✓ ' : '') + label;
+  }
+  updatePromptComposer();
   byId('context-card').hidden = !edit;
   byId('variant-row').hidden = !edit;
-  byId('quick-actions').hidden = !edit;
-  byId('generation-controls').hidden = edit;
-  if (!edit) setQuickAction('');
+  byId('selection-actions').hidden = !edit;
+  byId('generation-controls').hidden = edit || tools;
+  byId('tools-view').hidden = !tools;
+  for (const id of ['reference-section', 'preset-section', 'config-summary', 'recent-prompts']) byId(id).hidden = tools;
+  if (tools) renderToolsDocument();
   historyExpanded = false;
   renderHistory();
   updateSubmitLabel();
@@ -1419,7 +1812,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
-    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard),
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopAgent: Boolean(reply.photoshopAgent),
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
@@ -2195,7 +2588,8 @@ byId('connection').addEventListener('click', () => showSettings(true));
 byId('status-action').addEventListener('click', () => { const action = statusAction; if (action && !busy) action.onClick(); });
 byId('edit').addEventListener('click', () => setMode(true));
 byId('generate').addEventListener('click', () => setMode(false));
-byId('submit').addEventListener('click', () => run(() => createImage(editMode)));
+byId('tools').addEventListener('click', () => setMode(false, true));
+byId('submit').addEventListener('click', () => run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode)));
 for (const [id, key, fallback] of [
   ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
   ['align-result', 'ttpq.align', true], ['grain-match', 'ttpq.grain', true], ['cast-shadow', 'ttpq.shadow', false],
@@ -2216,7 +2610,57 @@ for (const [id, key, labelId, format] of [
   input.addEventListener('change', () => { localStorage.setItem(key, String(input.value)); show(); });
   show();
 }
-byId('recolor').addEventListener('click', () => run(recolorActiveLayer));
+byId('recolor').addEventListener('click', () => run(async () => {
+  await ensureRgbDocument('Hòa màu lại');
+  return recolorActiveLayer();
+}));
+byId('tool-copy').addEventListener('click', () => run(copyImageToClipboard));
+byId('tool-restore').addEventListener('click', () => run(restoreSelection));
+byId('tool-rgb').addEventListener('click', () => run(convertActiveToRgb));
+byId('auto-rgb').addEventListener('change', event => {
+  localStorage.setItem(autoRgbKey, event.target.checked ? '1' : '0');
+});
+byId('auto-rgb').checked = localStorage.getItem(autoRgbKey) === '1';
+byId('rgb-dialog-ok').addEventListener('click', () => byId('rgb-dialog').close('ok'));
+byId('cmyk-dialog-ok').addEventListener('click', () => byId('cmyk-dialog').close('ok'));
+byId('cmyk-dialog-cancel').addEventListener('click', () => byId('cmyk-dialog').close('cancel'));
+renderMenu('cmyk-profile-menu', cmykChoices.map((choice, index) => ({ id: index, name: choice.name })),
+  cmykChoices[cmykSettings.profile] ? cmykSettings.profile : 0);
+byId('cmyk-custom').value = cmykSettings.custom;
+byId('cmyk-bpc').checked = cmykSettings.blackPoint;
+byId('cmyk-keep').checked = cmykSettings.keepCopy;
+byId('cmyk-intent').selectedIndex = Math.max(0, cmykIntentKeys.indexOf(cmykSettings.intent));
+byId('cmyk-profile').addEventListener('change', event => {
+  if (event.target.selectedIndex < 0) return;
+  cmykSettings.profile = event.target.selectedIndex;
+  saveCmykSettings();
+  renderToolsDocument();
+});
+byId('cmyk-custom').addEventListener('input', event => {
+  cmykSettings.custom = event.target.value;
+  saveCmykSettings();
+  renderToolsDocument();
+});
+byId('cmyk-intent').addEventListener('change', event => {
+  cmykSettings.intent = cmykIntentKeys[event.target.selectedIndex] ?? 'relative';
+  saveCmykSettings();
+  renderToolsDocument();
+});
+byId('cmyk-bpc').addEventListener('change', event => {
+  cmykSettings.blackPoint = event.target.checked;
+  saveCmykSettings();
+  renderToolsDocument();
+});
+byId('cmyk-keep').addEventListener('change', event => {
+  cmykSettings.keepCopy = event.target.checked;
+  saveCmykSettings();
+});
+byId('cmyk-check').addEventListener('click', () => run(checkCmykColors));
+byId('cmyk-select').addEventListener('click', () => run(selectCmykShift));
+byId('cmyk-convert').addEventListener('click', () => run(convertActiveToCmyk));
+byId('rgb-dialog-cancel').addEventListener('click', () => byId('rgb-dialog').close('cancel'));
+byId('agent-approve').addEventListener('click', () => decidePlan(true));
+byId('agent-reject').addEventListener('click', () => decidePlan(false));
 byId('restore-selection').addEventListener('click', () => run(restoreSelection));
 byId('copy-image').addEventListener('click', () => run(copyImageToClipboard));
 byId('history-clear').addEventListener('click', () => {
@@ -2344,7 +2788,8 @@ function renderProfileSuggestions() {
       if (busy || prompt.value !== range.value) return;
       try {
         const suffix = range.value.slice(range.end);
-        const mention = '@' + profile.mention + (suffix.startsWith(' ') ? '' : ' ');
+        const swap = activeSelectionAction === 'swap';
+        const mention = swap ? '' : '@' + profile.mention + (suffix.startsWith(' ') ? '' : ' ');
         const value = range.value.slice(0, range.start) + mention + suffix;
         if (value.length > promptLimit) throw new Error('Mô tả tối đa ' + promptLimit + ' ký tự.');
         const existing = references.find(reference => reference.key === key);
@@ -2354,6 +2799,10 @@ function renderProfileSuggestions() {
           renderReferences();
         } else {
           addReferences([profile.file], profile.mention);
+        }
+        if (swap) {
+          swapProfileKey = key;
+          renderSwapProfiles();
         }
         prompt.value = value;
         list.hidden = true;
@@ -2448,14 +2897,13 @@ byId('choose-profile-folder').addEventListener('click', () => run(async () => {
   return characterProfiles.length ? 'Gõ @ trong mô tả để chọn profile.' : 'Thư mục chưa có ảnh PNG hoặc JPG.';
 }));
 byId('prompt').addEventListener('input', () => {
-  if (!(byId('prompt').value ?? '').trim()) setQuickAction('');
   renderProfileSuggestions();
 });
 byId('prompt').addEventListener('keydown', event => {
   if (event.key === 'Escape') byId('profile-suggestions').hidden = true;
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
-    if (!busy) run(() => createImage(editMode));
+    if (!busy) run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode));
   }
 });
 byId('add-reference').addEventListener('click', () => run(pickReferences));
@@ -2508,53 +2956,97 @@ byId('save-preset').addEventListener('click', () => run(() => {
 }));
 byId('cancel').addEventListener('click', requestCancel);
 
-// ---- Composer: quick actions, variants, prompt height ----
-const quickActions = [
-  { id: 'remove', label: 'Xóa vật thể', minMask: 6, shadow: false,
-    text: 'Xóa hoàn toàn vật thể trong vùng chọn, kể cả bóng đổ của nó, rồi lấp lại bằng nền nối tiếp tự nhiên từ xung quanh. Không thêm vật thể mới.' },
-  { id: 'replace', label: 'Thay bằng…', text: 'Thay nội dung trong vùng chọn bằng ' },
-  { id: 'add', label: 'Thêm vào…', shadow: true, text: 'Thêm vào vùng chọn: ' },
-  { id: 'fill', label: 'Lấp nền', shadow: false,
-    text: 'Lấp vùng chọn bằng phần nền nối tiếp liền mạch từ xung quanh, cùng chất liệu, ánh sáng và độ nét. Không thêm vật thể mới.' },
-];
-let activeQuickAction = '';
-let quickButtons = [];
+// ---- Composer: selection actions, variants, prompt height ----
+const selectionActionLabels = { '': 'Sửa vùng chọn', fill: 'Generative fill', swap: 'Đổi nhân vật' };
+let activeSelectionAction = '';
+let swapProfileKey = '';
+
+const transparentCanvasPrompt = 'Trong ảnh đầu vào, màu xám dùng để biểu thị phần canvas trong suốt.';
+
+function selectionEditPrompt(instruction, fill) {
+  if (!fill) {
+    return 'Chỉ thực hiện thay đổi được mô tả. Giữ nguyên các chi tiết hiện có trong vùng chọn mà yêu cầu không đề cập. ' + instruction;
+  }
+  return instruction || 'Điền vùng chọn theo cảnh xung quanh. Nối liền đường nét, bề mặt, phối cảnh, ánh sáng và bóng đổ qua mép vùng chọn. Giữ bố cục và tránh thêm vật thể nổi bật.';
+}
+
+function characterSwapPrompt(description, character, referenceNumber, mode) {
+  const target = description ? 'Nhân vật cần thay trong ảnh gốc: ' + description + '.' : 'Thay nhân vật nằm trong vùng chọn.';
+  const reference = 'Profile đích: ' + JSON.stringify(character) + ' (Reference ' + referenceNumber + ').';
+  const identity = 'Lấy đường nét gương mặt, đường chân tóc, kiểu tóc và đặc điểm nhận diện nhìn thấy từ profile đích.';
+  const integration = 'Giữ các vật thể tiền cảnh đang che nhân vật ở đúng vị trí. Khớp phối cảnh, hướng sáng, màu ánh sáng, độ mềm của bóng, độ nét và chất liệu với ảnh gốc.';
+  const scope = mode === 1
+    ? 'Dùng thêm phụ kiện đặc trưng và thiết kế trang phục nhìn thấy trong profile. Điều chỉnh phom áo và nếp vải theo tư thế gốc. Giữ vị trí, kích thước trong khung hình, động tác, hướng cơ thể, biểu cảm, hướng nhìn và các điểm tiếp xúc với cảnh. Nối lại phần nền lộ ra khi đường bao thay đổi. Xóa viền tóc, áo hoặc phụ kiện cũ còn sót trong vùng chọn.'
+    : 'Giữ góc quay, độ nghiêng và kích thước đầu, biểu cảm, hướng nhìn, vị trí cổ và tỷ lệ đầu–thân của ảnh gốc. Giữ tư thế, trang phục và phụ kiện gốc. Nối tự nhiên ở mép tóc, đường hàm và phần cổ.';
+  return [target, reference, identity, scope, integration].join(' ');
+}
+
+function renderSwapProfiles() {
+  const choices = [{ id: '', name: 'Chọn profile đích' }, ...references.flatMap(ref =>
+    ref.character ? [{ id: ref.key, name: ref.character }] : [])];
+  renderMenu('swap-profile-menu', choices, choices.some(choice => choice.id === swapProfileKey) ? swapProfileKey : '');
+}
+
+function updateSwapHint() {
+  const maskHint = byId('swap-mode').selectedIndex === 1
+    ? 'Chọn hết phần nhân vật cần thay và chừa chỗ cho đường bao mới.'
+    : 'Khoanh trọn tóc, tai, hàm và chừa một phần cổ để ghép.';
+  byId('swap-hint').textContent = 'Gõ @ trong ô bên dưới để thêm profile. ' + maskHint;
+}
+
+byId('swap-profile').addEventListener('change', event => {
+  if (busy) return;
+  swapProfileKey = references.filter(ref => ref.character)[event.target.selectedIndex - 1]?.key ?? '';
+});
+byId('swap-mode').addEventListener('change', updateSwapHint);
 let variantChoice = 1;
 let variantButtons = [];
 
-function setQuickAction(id) {
-  activeQuickAction = id;
-  for (const [index, button] of quickButtons.entries()) {
-    button.setAttribute('data-active', String(quickActions[index].id === id));
-  }
+function updatePromptComposer() {
+  const swap = activeSelectionAction === 'swap';
+  const fill = activeSelectionAction === 'fill';
+  byId('prompt-label').textContent = toolsMode ? 'Yêu cầu cho Codex · Photoshop'
+    : !editMode ? 'Mô tả ảnh' : swap ? 'Nhân vật cần thay (không bắt buộc)'
+      : fill ? 'Mô tả nội dung điền (không bắt buộc)' : 'Mô tả chỉnh sửa';
+  byId('prompt').placeholder = toolsMode ? 'Ví dụ: Gom các layer InpaintKit vào group "Kết quả"'
+    : !editMode ? 'Ví dụ: Một khung truyện trong sân chùa lúc bình minh'
+      : swap ? 'Ví dụ: Người ngồi bên trái, sau bàn'
+        : fill ? 'Để trống để điền theo cảnh, hoặc mô tả nội dung cần tạo'
+          : 'Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt';
 }
 
-function renderQuickActions() {
-  const group = byId('quick-actions');
-  group.textContent = '';
-  quickButtons = quickActions.map(item => {
-    const button = document.createElement('sp-action-button');
-    button.setAttribute('class', 'chip');
-    button.textContent = item.label;
-    const extras = [item.minMask ? 'mask ≥ +' + item.minMask + ' px' : '',
-      item.shadow === true ? 'bật đổ bóng' : item.shadow === false ? 'tắt đổ bóng' : ''].filter(Boolean);
-    button.setAttribute('title', item.text + (extras.length ? '\n(' + extras.join(', ') + ')' : ''));
-    button.addEventListener('click', () => {
-      if (busy) return;
-      if (activeQuickAction === item.id) { setQuickAction(''); return; }
-      setQuickAction(item.id);
-      const prompt = byId('prompt');
-      prompt.value = item.text;
-      prompt.focus?.();
-      prompt.selectionStart = prompt.selectionEnd = item.text.length;
-    });
-    group.appendChild(button);
-    return button;
+function setSelectionAction(action) {
+  activeSelectionAction = action;
+  const swap = action === 'swap';
+  byId('character-swap').hidden = !swap;
+  byId('swap-action').setAttribute('aria-expanded', String(swap));
+  for (const choice of ['fill', 'swap']) {
+    const button = byId(choice + '-action');
+    button.setAttribute('aria-pressed', String(action === choice));
+    button.setAttribute('data-active', String(action === choice));
+  }
+  if (swap) {
+    renderSwapProfiles();
+    updateSwapHint();
+  }
+  updatePromptComposer();
+  updateSubmitLabel();
+}
+
+for (const action of ['fill', 'swap']) {
+  byId(action + '-action').addEventListener('click', () => {
+    if (busy) return;
+    setSelectionAction(activeSelectionAction === action ? '' : action);
+    byId('prompt').focus?.();
   });
 }
 
 function updateSubmitLabel() {
-  const base = editMode ? 'Sửa vùng chọn' : 'Tạo ảnh mới';
+  if (toolsMode) {
+    byId('submit').textContent = 'Giao cho Codex';
+    return;
+  }
+  const base = editMode ? selectionActionLabels[activeSelectionAction] : 'Tạo ảnh mới';
   byId('submit').textContent = editMode && variantChoice > 1 ? base + ' ×' + variantChoice : base;
   byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs * (editMode ? variantChoice : 1));
 }
@@ -2600,7 +3092,6 @@ function setupPromptGrip() {
 }
 
 renderVariantButtons();
-renderQuickActions();
 setupPromptGrip();
 renderPresets();
 renderEfforts('');

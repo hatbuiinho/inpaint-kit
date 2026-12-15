@@ -9,6 +9,7 @@ import {
 } from './connector-config.mjs';
 import { appInfo, appRollback, appUpdate, diagnostics, pluginInstall, pluginState } from './updater.mjs';
 import { copyImage } from './clipboard.mjs';
+import { photoshopAgent } from './ps-agent.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -88,6 +89,7 @@ async function handle(directory, signal) {
     if (payload?.type === 'diagnostics') { reply = await diagnostics(); break job; }
     if (payload?.type === 'plugin-install') { reply = await pluginInstall(signal); break job; }
     if (payload?.type === 'copy-image') { reply = await copyImage(payload, directory); break job; }
+    if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
         (payload.source !== undefined && typeof payload.source !== 'string'))) {
@@ -230,6 +232,7 @@ async function statusReply(request, account) {
     pluginInstall: await pluginState(),
     pluginTools: true,
     clipboard: true,
+    photoshopAgent: true,
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
     imageGuidance: true,

@@ -105,7 +105,11 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
 
 3. Mở panel **TTPQ AI Studio**. Panel tự mở thư mục cố định `~/TTPQ AI Studio Connection` (quyền `fullAccess` trong manifest). Chỉ khi không tìm thấy, header hiện **Kết nối** để chọn thư mục đó bằng tay, không chọn thư mục `session-…` bên trong.
 4. Khi mở lại Photoshop hoặc khởi động lại helper, panel tự tìm phiên mới. Nếu Connector chưa chạy, bấm **Mở Connector** trên header hoặc ở dòng trạng thái.
-5. Để thử sửa, mở ảnh RGB 8 bit có nền phủ kín, chọn vùng quanh một vật (có thể Feather), nhập mô tả rồi bấm **Sửa vùng chọn**. Kết quả được ghép vào layer mới với mask chụp lúc bấm nút. Tắt layer để so sánh, hoặc Undo để bỏ kết quả.
+5. Khoanh phần ảnh cần sửa, nhập thay đổi mong muốn rồi bấm **Sửa vùng chọn**. Kết quả nằm trên layer mới với mask lấy từ vùng chọn. Tắt layer để so sánh, hoặc Undo để bỏ kết quả.
+
+   Để điền theo cảnh xung quanh hoặc tạo thêm nội dung, chọn tác vụ nhanh **Generative fill** rồi bấm nút chạy. Có thể để trống mô tả để plugin điền theo ngữ cảnh. Bấm lại tác vụ nhanh để quay về **Sửa vùng chọn**.
+
+   Để mở rộng cảnh, tăng kích thước canvas, rồi chọn phần mới và một dải nhỏ sát mép ảnh để nối cảnh. Phần mới có thể là nền trắng, nền màu hoặc trong suốt. Để đổi nhân vật bằng ảnh profile, bấm **Đổi nhân vật…** và chọn profile đích.
 
    **Tùy chọn sửa vùng chọn** (mục ẩn trong panel):
    - **Khớp màu nền**: GPT Image vẽ lại cả vùng cắt nên thường lệch màu. Panel đo độ lệch ở phần nền *ngoài* vùng chọn (phần model lẽ ra phải giữ nguyên), dựng tone curve 3 vùng shadow/mid/highlight cho từng kênh cộng một trường bù ánh sáng mượt, rồi áp lên **toàn bộ** kết quả, kể cả bên trong vùng chọn.
@@ -170,6 +174,30 @@ Plugin không ghép ảnh trả về không vuông. **Hòa mép** mặc định 
 cân nhẹ màu theo dải biên và làm mềm về phía trong mask, không mở rộng
 vùng chỉnh. Có thể tắt khi cần mép cứng hoặc muốn giữ nguyên màu GPT
 trả về. Model vẫn có thể thay đổi hình học bên trong mask.
+
+## Tab Công cụ và Codex · Photoshop
+
+Tab **Công cụ** gom các tool thuần Photoshop (không gọi Codex): chuyển sang RGB
+8 bit, chép ảnh, nạp vùng chọn cũ, hòa màu lại layer. "Sửa vùng chọn" và "Hòa
+màu lại" cần RGB 8 bit; gặp chế độ khác, panel hỏi rồi chuyển như Image → Mode
+(`plugin/ps-tools.js`, có tùy chọn tự chuyển).
+
+**Chuyển sang CMYK** dùng `doc.convertProfile` với profile và rendering intent
+đã chọn, thành một bước History. Trước khi chuyển, panel nhân bản ảnh (gộp
+phẳng, thu về tối đa 1200 px), chuyển bản sao sang CMYK rồi về lại RGB và so
+ΔE (CIE76) từng điểm với bản gốc để báo phần ảnh đổi màu (ΔE ≥ 6 và ≥ 15);
+"Chọn vùng đổi màu" phóng lưới đó lên cỡ ảnh và đặt bằng `imaging.putSelection`.
+Profile nhà in (.icc) phải được cài vào hệ điều hành để Photoshop nhận tên.
+
+**Codex · Photoshop**: yêu cầu gõ trong tab Công cụ được gửi tới Connector
+(`ps-agent.mjs`). Connector mở Codex app-server với `experimentalApi` và khai báo
+các thao tác Photoshop làm `dynamicTools`. Mỗi lần Codex gọi một thao tác
+(`item/tool/call`), Connector ghi `tool-<n>.json` vào thư mục job; panel chạy nó
+trong Photoshop (`runTool` trong `plugin/ps-tools.js`, mỗi thao tác một bước
+History) rồi trả `tool-<n>.result.json`. Khi bật "Xem kế hoạch trước khi làm",
+lượt đầu chỉ được dùng thao tác đọc và trả kế hoạch (`plan.json`); panel ghi
+`decision` khi người dùng duyệt. Codex chạy với sandbox `read-only` và chỉ có
+các thao tác định sẵn, không chạy được code tùy ý trong Photoshop.
 
 ## Kiểm chứng
 

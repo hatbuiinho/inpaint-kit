@@ -28,7 +28,9 @@ async function codexCommand() {
   return { command: 'codex', args: [] };
 }
 
-export async function withCodex(workspace, run, signal) {
+// options.experimental opts into experimental app-server fields (dynamic tools);
+// options.onServerRequest(message) answers requests the server sends (e.g. item/tool/call).
+export async function withCodex(workspace, run, signal, options = {}) {
   signal?.throwIfAborted();
   const env = { ...process.env };
   delete env.OPENAI_API_KEY;
@@ -67,7 +69,15 @@ export async function withCodex(workspace, run, signal) {
     try {
       const message = JSON.parse(line);
       if (message.method && message.id != null) {
-        send({ id: message.id, error: { code: -32601, message: 'Probe does not handle server requests' } });
+        const answer = options.onServerRequest?.(message);
+        if (!answer) {
+          send({ id: message.id, error: { code: -32601, message: 'Probe does not handle server requests' } });
+        } else {
+          Promise.resolve(answer).then(
+            result => { if (!stopped) send({ id: message.id, result }); },
+            error => { if (!stopped) send({ id: message.id, error: { code: -32000, message: error.message } }); },
+          );
+        }
       } else if (message.method) {
         messages.emit('notification', message);
       } else {
@@ -168,9 +178,10 @@ export async function withCodex(workspace, run, signal) {
   try {
     const initialized = await request('initialize', {
       clientInfo: { name: 'inpaintkit_probe', version: '0.1.0' },
+      ...(options.experimental ? { capabilities: { experimentalApi: true } } : {}),
     });
     send({ method: 'initialized' });
-    return await run({ request, observe, imageTurn, initialized });
+    return await run({ request, observe, imageTurn, initialized, messages });
   } finally {
     signal?.removeEventListener('abort', cancel);
     lines.close();

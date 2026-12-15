@@ -24,7 +24,7 @@ const windowsZipName = 'TTPQ-AI-Studio-Windows.zip';
 const macosZipName = 'TTPQ-AI-Studio-macOS.zip';
 const releaseRepo = 'hatbuiinho/inpaint-kit';
 const minNode = '22.0.0';
-const connectorFiles = ['helper.mjs', 'codex.mjs', 'probe.mjs', 'connector-launch.mjs', 'connector-config.mjs', 'updater.mjs', 'clipboard.mjs'];
+const connectorFiles = ['helper.mjs', 'codex.mjs', 'probe.mjs', 'connector-launch.mjs', 'connector-config.mjs', 'updater.mjs', 'clipboard.mjs', 'ps-agent.mjs'];
 const skipped = /^(\.|Thumbs\.db$|Desktop\.ini$)/i;
 
 // ---- ZIP writer (store + deflate, no ZIP64: packages here are small) ----

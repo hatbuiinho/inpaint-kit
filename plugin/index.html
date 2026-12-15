@@ -75,7 +75,7 @@
     .chip { margin: 0 4px 4px 0; font-size: 11px; }
     .chip[data-active="true"] { background: #365587; border: 1px solid #7199ed; border-radius: 5px; }
     #reference-sources { margin-top: 2px; }
-    #quick-actions { margin-bottom: 3px; }
+    #selection-actions { margin-bottom: 3px; }
     #prompt-grip { height: 6px; margin: -4px 30% 6px; border-radius: 3px; cursor: ns-resize; background: #34353b; }
     #prompt-grip:hover { background: #4a4c55; }
     #recent-prompts { margin-bottom: 2px; }
@@ -159,6 +159,14 @@
     .compact .seg { width: 32px; padding: 3px 0; margin-bottom: 0; }
     #effort-hint { margin-top: 3px; }
     .release-notes { white-space: pre-wrap; color: #c3c6d0; }
+    #tools-view .tool-row { margin-top: 6px; }
+    #agent-plan { margin-top: 8px; }
+    #cmyk-custom { margin-top: 4px; }
+    .tool-actions { flex-wrap: wrap; margin-top: 6px; }
+    .tool-actions sp-button { margin: 0 6px 4px 0; }
+    .dialog-body { width: 320px; padding: 4px; }
+    .dialog-body p { color: #c3c6d0; font-size: 12px; white-space: pre-wrap; }
+    .dialog-actions { justify-content: flex-end; margin-top: 12px; }
   </style>
 </head>
 <body>
@@ -175,6 +183,7 @@
       <div class="tabs" role="group" aria-label="Chế độ ảnh">
         <div id="generate-tab" class="mode-tab"><sp-action-button id="generate" quiet aria-pressed="false">Tạo ảnh</sp-action-button></div>
         <div id="edit-tab" class="mode-tab mode-tab-active"><sp-action-button id="edit" quiet aria-pressed="true">✓ Sửa vùng chọn</sp-action-button></div>
+        <div id="tools-tab" class="mode-tab"><sp-action-button id="tools" quiet aria-pressed="false" title="Công cụ Photoshop và Codex điều khiển Photoshop">Công cụ</sp-action-button></div>
       </div>
       <div id="context-card" class="section">
         <div class="row">
@@ -206,7 +215,81 @@
         </sp-dropdown>
         <p id="mode-note">Không gửi ảnh trong tài liệu đang mở.</p>
       </div>
-      <div class="section">
+      <div id="tools-view" hidden>
+        <div class="section">
+          <span class="field-label">Ảnh đang mở</span>
+          <p id="tools-document" class="hint">Chưa mở ảnh</p>
+          <div class="tool-row">
+            <div class="tool-text">
+              <span class="slider-label">Chuyển sang RGB 8 bit</span>
+              <span class="option-hint flush">Như Image → Mode → RGB Color và 8 Bits/Channel</span>
+            </div>
+            <sp-button id="tool-rgb" variant="secondary" size="s">Chuyển</sp-button>
+          </div>
+          <sp-checkbox id="auto-rgb">Tự chuyển khi một tác vụ cần RGB 8 bit, không hỏi</sp-checkbox>
+          <div class="divider"></div>
+          <span class="slider-label">Chuyển sang CMYK để in</span>
+          <span class="option-hint flush">Như Edit → Convert to Profile; màu in được giữ nguyên, chỉ màu ngoài dải in bị đổi</span>
+          <span class="field-label">Profile in</span>
+          <sp-dropdown id="cmyk-profile" placeholder="Japan Color 2001 Coated" aria-label="Profile CMYK">
+            <sp-menu id="cmyk-profile-menu" slot="options"></sp-menu>
+          </sp-dropdown>
+          <input id="cmyk-custom" type="text" placeholder="Tên profile đã cài, ví dụ PSO Coated v3" hidden>
+          <p id="cmyk-profile-hint" class="option-hint flush"></p>
+          <span class="field-label">Màu ngoài dải in</span>
+          <sp-dropdown id="cmyk-intent" aria-label="Rendering intent">
+            <sp-menu slot="options">
+              <sp-menu-item selected>Relative Colorimetric (giữ màu chính xác)</sp-menu-item>
+              <sp-menu-item>Perceptual (giữ chuyển sắc mượt)</sp-menu-item>
+            </sp-menu>
+          </sp-dropdown>
+          <p id="cmyk-intent-hint" class="option-hint flush"></p>
+          <sp-checkbox id="cmyk-bpc" checked>Black Point Compensation (giữ chi tiết vùng tối)</sp-checkbox>
+          <sp-checkbox id="cmyk-keep">Giữ một bản RGB gốc thành tài liệu riêng</sp-checkbox>
+          <p id="cmyk-report" class="hint" hidden></p>
+          <div class="row tool-actions">
+            <sp-button id="cmyk-check" variant="secondary" size="s">Kiểm tra màu</sp-button>
+            <sp-button id="cmyk-select" variant="secondary" size="s" hidden>Chọn vùng đổi màu</sp-button>
+            <sp-button id="cmyk-convert" variant="secondary" size="s">Chuyển sang CMYK</sp-button>
+          </div>
+          <div class="divider"></div>
+          <div class="tool-row">
+            <div class="tool-text">
+              <span class="slider-label">Chép ảnh</span>
+              <span class="option-hint flush">Vùng chọn nếu có, không thì cả canvas · PNG</span>
+            </div>
+            <sp-button id="tool-copy" variant="secondary" size="s">Chép</sp-button>
+          </div>
+          <div class="tool-row">
+            <div class="tool-text">
+              <span class="slider-label">Vùng chọn cũ</span>
+              <span class="option-hint flush">Nạp lại vùng chọn đã gửi lần gần nhất</span>
+            </div>
+            <sp-button id="tool-restore" variant="secondary" size="s">Nạp</sp-button>
+          </div>
+          <div class="tool-row">
+            <div class="tool-text">
+              <span class="slider-label">Hòa màu lại layer đang chọn</span>
+              <span class="option-hint flush">Thêm Curves clip đo theo nền quanh mask</span>
+            </div>
+            <sp-button id="recolor" variant="secondary" size="s">Áp dụng</sp-button>
+          </div>
+        </div>
+        <div class="section">
+          <span class="field-label">Codex · Photoshop</span>
+          <p class="hint">Gõ yêu cầu ở ô bên dưới, ví dụ đổi tên, gom group, chỉnh sáng, cắt canvas. Codex chỉ dùng các thao tác Photoshop định sẵn, không tạo ảnh và chỉ tốn hạn mức chat.</p>
+          <sp-checkbox id="agent-confirm" checked>Xem kế hoạch trước khi làm</sp-checkbox>
+          <div id="agent-plan" hidden>
+            <span class="field-label">Kế hoạch của Codex</span>
+            <p id="agent-plan-text" class="release-notes"></p>
+            <div class="row">
+              <sp-button id="agent-approve" size="s">Thực hiện</sp-button>
+              <sp-button id="agent-reject" variant="secondary" size="s">Bỏ</sp-button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="reference-section" class="section">
         <span class="field-label" id="reference-label">Ảnh tham chiếu</span>
         <div id="reference-sources" class="chip-row" role="group" aria-labelledby="reference-label">
           <sp-action-button id="add-selection-reference" class="chip" title="Lấy phần ảnh trong vùng chọn làm tham chiếu">+ Vùng chọn</sp-action-button>
@@ -217,7 +300,7 @@
         <div id="references" aria-labelledby="reference-label"></div>
         <p id="reference-note"></p>
       </div>
-      <div class="section">
+      <div id="preset-section" class="section">
         <label for="preset">Style Preset</label>
         <sp-dropdown id="preset" placeholder="Không áp dụng" aria-label="Style Preset" aria-describedby="preset-note">
           <sp-menu id="preset-menu" slot="options"></sp-menu>
@@ -256,7 +339,7 @@
       <div id="edit-options" class="section">
         <div class="section-head">
           <span class="section-title">Sửa vùng chọn</span>
-          <span class="section-sub">Áp dụng mỗi lần bấm Sửa vùng chọn</span>
+          <span class="section-sub">Áp dụng khi chỉnh sửa vùng chọn</span>
         </div>
 
         <span class="group-title">GỬI CHO GPT IMAGE</span>
@@ -304,14 +387,6 @@
           <div class="slider-scale"><span>Thu −20</span><span>Nới +40</span></div>
         </div>
 
-        <div class="divider"></div>
-        <div class="tool-row">
-          <div class="tool-text">
-            <span class="slider-label">Hòa màu lại layer đang chọn</span>
-            <span class="option-hint flush">Thêm Curves clip đo theo nền quanh mask</span>
-          </div>
-          <sp-button id="recolor" variant="secondary" size="s">Áp dụng</sp-button>
-        </div>
       </div>
       <div class="section">
         <div class="row">
@@ -346,9 +421,24 @@
   </div>
   <div class="panel-footer" role="region" aria-label="Soạn và chạy tác vụ ảnh">
     <div id="prompt-grip" role="separator" aria-orientation="horizontal" aria-label="Kéo lên/xuống để đổi chiều cao ô mô tả" title="Kéo lên/xuống để đổi chiều cao · Nhấp đúp để đặt lại"></div>
-    <div id="quick-actions" class="chip-row" role="group" aria-label="Tác vụ nhanh"></div>
+    <div id="selection-actions" class="chip-row" role="group" aria-label="Tác vụ nhanh">
+      <sp-action-button id="fill-action" class="chip" aria-pressed="false">Generative fill</sp-action-button>
+      <sp-action-button id="swap-action" class="chip" aria-pressed="false" aria-expanded="false" aria-controls="character-swap">Đổi nhân vật…</sp-action-button>
+    </div>
+    <div id="character-swap" hidden>
+      <sp-dropdown id="swap-mode" aria-label="Phạm vi đổi nhân vật">
+        <sp-menu slot="options">
+          <sp-menu-item selected>Chỉ đổi nhận diện</sp-menu-item>
+          <sp-menu-item>Đổi theo profile, gồm trang phục</sp-menu-item>
+        </sp-menu>
+      </sp-dropdown>
+      <sp-dropdown id="swap-profile" aria-label="Profile đích" placeholder="Chọn profile đích">
+        <sp-menu id="swap-profile-menu" slot="options"></sp-menu>
+      </sp-dropdown>
+      <p id="swap-hint" class="hint"></p>
+    </div>
     <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
-    <textarea id="prompt" maxlength="2400" placeholder="Ví dụ: Đổi chiếc cốc bên trái sang xanh cobalt"></textarea>
+    <textarea id="prompt" maxlength="2400" placeholder="Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt"></textarea>
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
     <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>
     <div id="variant-row" class="row">
@@ -376,5 +466,26 @@
     <p id="status-details" hidden></p>
   </div>
   <script src="panel.js"></script>
+  <dialog id="rgb-dialog">
+    <form method="dialog" class="dialog-body">
+      <span class="settings-title">Chuyển sang RGB 8 bit?</span>
+      <p id="rgb-dialog-text"></p>
+      <sp-checkbox id="rgb-dialog-auto">Lần sau tự chuyển, không hỏi</sp-checkbox>
+      <div class="row dialog-actions">
+        <sp-button id="rgb-dialog-cancel" variant="secondary">Hủy</sp-button>
+        <sp-button id="rgb-dialog-ok" variant="cta">Chuyển và tiếp tục</sp-button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="cmyk-dialog">
+    <form method="dialog" class="dialog-body">
+      <span class="settings-title">Chuyển sang CMYK?</span>
+      <p id="cmyk-dialog-text"></p>
+      <div class="row dialog-actions">
+        <sp-button id="cmyk-dialog-cancel" variant="secondary">Hủy</sp-button>
+        <sp-button id="cmyk-dialog-ok" variant="cta">Chuyển</sp-button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

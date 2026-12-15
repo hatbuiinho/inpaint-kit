@@ -1,5 +1,13 @@
 # Thay đổi
 
+## 0.7.0
+- Tác vụ nhanh mới, thay cho Xóa vật thể, Thay bằng…, Thêm vào… và Lấp nền: "Generative fill" (để trống mô tả để điền theo cảnh, hoặc mở rộng ảnh) và "Đổi nhân vật…" (thay nhân vật bằng ảnh profile, giữ pose và biểu cảm; chọn chỉ đổi nhận diện hoặc đổi cả trang phục).
+- Sửa được vùng chọn có phần canvas trong suốt, ví dụ phần vừa mở rộng canvas. Với vùng này, khớp màu, căn lệch và khớp hạt được tắt.
+- Tự chuyển sang RGB 8 bit: khi "Sửa vùng chọn" hoặc "Hòa màu lại" gặp ảnh CMYK, Grayscale, Lab, 16/32 bit…, panel hỏi xác nhận rồi chuyển như Image → Mode (một bước History). Có tùy chọn tự chuyển không hỏi.
+- Tab "Công cụ" gom các tool thuần Photoshop: Chuyển sang RGB 8 bit, Chép ảnh, Vùng chọn cũ, Hòa màu lại layer (chuyển từ Cài đặt).
+- Chuyển sang CMYK để in (tab Công cụ): Convert to Profile với profile in (Japan Color 2001 Coated mặc định, FOGRA39, GRACoL, SWOP hoặc profile nhà in đã cài), Relative Colorimetric hoặc Perceptual, Black Point Compensation. "Kiểm tra màu" đo trước bao nhiêu % ảnh sẽ đổi màu khi in và chọn được các vùng đó; tùy chọn giữ một bản RGB gốc. Ảnh CMYK luôn được hỏi trước khi chuyển ngược về RGB.
+- Codex · Photoshop (thử nghiệm): gõ yêu cầu trong tab Công cụ, Codex làm bằng 26 thao tác Photoshop định sẵn (layer, group, mask, vùng chọn, adjustment layer, filter, đổi cỡ/cắt/xoay canvas…). Mặc định xem kế hoạch trước khi làm; nút Hoàn tác đưa ảnh về trước lúc Codex chạy. Cần Connector 0.7.0.
+
 ## 0.6.6
 - Nút "Chép ảnh" trong thẻ tài liệu: chép ảnh đang hiện (gộp các layer đang bật) vào clipboard dưới dạng PNG, chỉ vùng chọn nếu có (ngoài vùng chọn trong suốt), không thì cả canvas. Ảnh lớn hơn 4096 px được thu nhỏ. Cần Connector 0.6.6.
 
