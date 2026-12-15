@@ -197,23 +197,27 @@ async function encodeSquareCrop(imageData) {
   const top = Math.floor((side - height) / 2);
   let padded;
   try {
-    if (width !== height) {
+    // Photoshop's JPEG encoder rejects alpha, so opaque RGBA pixels are repacked as RGB too.
+    if (width !== height || components === 4) {
       const source = await imageData.getData({ chunky: true });
       const fill = borderColor(source, width, height, components);
-      const bytes = new Uint8Array(side * side * components);
-      for (let pixel = 0; pixel < side * side; pixel++) {
-        const offset = pixel * components;
+      const bytes = new Uint8Array(side * side * 3);
+      for (let offset = 0; offset < bytes.length; offset += 3) {
         bytes[offset] = fill[0];
         bytes[offset + 1] = fill[1];
         bytes[offset + 2] = fill[2];
-        if (components === 4) bytes[offset + 3] = 255;
       }
-      const stride = width * components;
       for (let row = 0; row < height; row++) {
-        bytes.set(source.subarray(row * stride, (row + 1) * stride), ((top + row) * side + left) * components);
+        let from = row * width * components;
+        let to = ((top + row) * side + left) * 3;
+        for (let x = 0; x < width; x++, from += components, to += 3) {
+          bytes[to] = source[from];
+          bytes[to + 1] = source[from + 1];
+          bytes[to + 2] = source[from + 2];
+        }
       }
       padded = await createImageData(bytes, {
-        width: side, height: side, components, chunky: true, colorSpace: 'RGB', colorProfile: profile,
+        width: side, height: side, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
       });
     }
     const source = await imaging.encodeImageData({ imageData: padded ?? imageData, base64: true });

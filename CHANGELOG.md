@@ -1,5 +1,8 @@
 # Thay đổi
 
+## 0.7.1
+- Sửa lỗi "Image data with alpha cannot be encoded as jpeg" khi sửa vùng chọn trên ảnh không có layer Background.
+
 ## 0.7.0
 - Tác vụ nhanh mới, thay cho Xóa vật thể, Thay bằng…, Thêm vào… và Lấp nền: "Generative fill" (để trống mô tả để điền theo cảnh, hoặc mở rộng ảnh) và "Đổi nhân vật…" (thay nhân vật bằng ảnh profile, giữ pose và biểu cảm; chọn chỉ đổi nhận diện hoặc đổi cả trang phục).
 - Sửa được vùng chọn có phần canvas trong suốt, ví dụ phần vừa mở rộng canvas. Với vùng này, khớp màu, căn lệch và khớp hạt được tắt.
