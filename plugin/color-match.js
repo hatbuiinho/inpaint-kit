@@ -18,6 +18,12 @@ const analysisSide = 768;
 // Mean luma difference (0-255) around the selection above which the result is
 // treated as possibly re-framed and searched for a large shift or zoom.
 const reframedCost = 2;
+// A large shift or zoom is believed only when the surroundings really correlate
+// there; below the lower bound the result is reported as not matching at all.
+const reframedMatch = 0.5;
+const lostMatch = 0.25;
+// Share of the selection that a re-framed result may leave without pixels.
+const missingLimit = 0.3;
 
 function clamp8(value) {
   return value <= 0 ? 0 : value >= 255 ? 255 : Math.round(value);
@@ -71,7 +77,9 @@ function bilinear(values, width, height, x, y) {
 // the drift is a few pixels, but the model sometimes re-frames the crop (often
 // when it fills the padding bars), moving everything by a fifth of the image or
 // more, so a coarse wide search runs too and wins only if it fits better.
-function estimateAlignment(rendered, rc, original, oc, width, height, usable, usableCount) {
+// `box` is the selection: a framing that leaves it without pixels is refused.
+// Returns { transform, lost }; lost means no framing matches the surroundings.
+function estimateAlignment(rendered, rc, original, oc, width, height, usable, usableCount, box) {
   const factor = Math.max(1, Math.ceil(Math.max(width, height) / 320));
   const lw = Math.ceil(width / factor);
   const lh = Math.ceil(height / factor);
@@ -102,7 +110,7 @@ function estimateAlignment(rendered, rc, original, oc, width, height, usable, us
       if (lowUsable[cell] >= lowCount[cell] * 0.95) cells.push(cell);
     }
   }
-  if (cells.length < 60) return null;
+  if (cells.length < 60) return { transform: null, lost: false };
   const step = Math.max(1, Math.floor(cells.length / 2500));
   const picked = cells.filter((_, index) => index % step === 0);
   const cx = (lw - 1) / 2;
@@ -173,47 +181,105 @@ function estimateAlignment(rendered, rc, original, oc, width, height, usable, us
     return best;
   };
   let best = search({ scale: 1, dx: 0, dy: 0 });
-  // Wide search: zoom 80-125 %, shift up to 35 % of each side, on a sparse grid
-  // and a few hundred samples, then the fine search around its answer. Only
-  // when the near fit is poor, and it must halve the error: on flat areas
-  // (sky, gradients) a shift is not measurable and must not be guessed.
+  let lost = false;
   if (best.cost > reframedCost) {
-  const few = picked.filter((_, index) => index % Math.max(1, Math.floor(picked.length / 500)) === 0);
-  const stepX = Math.max(1, Math.round(lw / 80));
-  const stepY = Math.max(1, Math.round(lh / 80));
-  const reachX = Math.round(lw * 0.35 / stepX) * stepX;
-  const reachY = Math.round(lh * 0.35 / stepY) * stepY;
-  let wide = null;
-  for (let scale = 0.8; scale <= 1.2501; scale += 0.025) {
-    for (let dy = -reachY; dy <= reachY; dy += stepY) {
-      for (let dx = -reachX; dx <= reachX; dx += stepX) {
-        const value = cost(scale, dx, dy, few, false);
-        if (!wide || value < wide.cost) wide = { scale, dx, dy, cost: value };
+    // Drawn detail only: broad light and dark areas (a white page over a busy
+    // scene) line up at many wrong framings.
+    const detail = values => {
+      const fine = blur(values, lw, lh, 1);
+      const broad = blur(values, lw, lh, 8);
+      return fine.map((value, index) => value - broad[index]);
+    };
+    const smoothOriginal = detail(lowOriginal);
+    const smoothRendered = detail(lowRendered);
+    const few = picked.filter((_, index) => index % Math.max(1, Math.floor(picked.length / 500)) === 0);
+    // Share of the selection that falls outside the result under a transform.
+    const missing = (scale, dx, dy) => {
+      const left = Math.max(box.left / factor, cx + (-cx - dx) / scale);
+      const right = Math.min(box.right / factor, cx + (lw - cx - dx) / scale);
+      const top = Math.max(box.top / factor, cy + (-cy - dy) / scale);
+      const bottom = Math.min(box.bottom / factor, cy + (lh - cy - dy) / scale);
+      const area = (box.right - box.left) * (box.bottom - box.top) / (factor * factor);
+      return 1 - Math.max(0, right - left) * Math.max(0, bottom - top) / area;
+    };
+    // Correlation of the surroundings under a transform. Unlike a difference it
+    // cannot be won by laying flat areas (sky, paper) on top of each other.
+    const match = (scale, dx, dy, cells) => {
+      let inside = 0, a = 0, b = 0, aa = 0, bb = 0, ab = 0;
+      for (const cell of cells) {
+        const x = cell % lw;
+        const y = (cell - x) / lw;
+        const sx = Math.round(cx + (x - cx) * scale + dx);
+        const sy = Math.round(cy + (y - cy) * scale + dy);
+        if (sx < 0 || sy < 0 || sx >= lw || sy >= lh) continue;
+        const u = smoothOriginal[cell], v = smoothRendered[sy * lw + sx];
+        inside++; a += u; b += v; aa += u * u; bb += v * v; ab += u * v;
       }
+      if (inside < cells.length * 0.4) return { value: 0, inside: 0 };
+      const va = aa / inside - (a / inside) ** 2;
+      const vb = bb / inside - (b / inside) ** 2;
+      if (va < 16 || vb < 16) return { value: 0, inside: inside / cells.length }; // too flat to tell
+      return { value: (ab / inside - a * b / inside / inside) / Math.sqrt(va * vb), inside: inside / cells.length };
+    };
+    // Samples thrown outside the result count against a framing: otherwise it
+    // could drop most of the surroundings and match the little that is left.
+    const score = (scale, dx, dy, cells) => {
+      const { value, inside } = match(scale, dx, dy, cells);
+      return value - 0.3 * (1 - inside);
+    };
+    // Every zoom 70-135 % and shift up to 35 % of each side on a sparse grid;
+    // the best few zooms are then refined jointly with their shift.
+    const stepX = Math.max(1, Math.round(lw / 80));
+    const stepY = Math.max(1, Math.round(lh / 80));
+    const reachX = Math.round(lw * 0.35 / stepX) * stepX;
+    const reachY = Math.round(lh * 0.35 / stepY) * stepY;
+    const candidates = [];
+    for (let scale = 0.7; scale <= 1.3501; scale += 0.025) {
+      let top = null;
+      for (let dy = -reachY; dy <= reachY; dy += stepY) {
+        for (let dx = -reachX; dx <= reachX; dx += stepX) {
+          if (missing(scale, dx, dy) > missingLimit) continue;
+          const value = score(scale, dx, dy, few);
+          if (!top || value > top.value) top = { scale, dx, dy, value };
+        }
+      }
+      if (top) candidates.push(top);
     }
-  }
-  if (wide && Number.isFinite(wide.cost) &&
-      (Math.abs(wide.dx) > radius || Math.abs(wide.dy) > radius || Math.abs(wide.scale - 1) > 0.03)) {
-    // Zoom and shift trade off over a wide range, so search them jointly here.
-    let far = { ...wide };
-    for (let scale = wide.scale - 0.03; scale <= wide.scale + 0.0301; scale += 0.0075) {
-      for (let dy = wide.dy - radius; dy <= wide.dy + radius; dy++) {
-        for (let dx = wide.dx - radius; dx <= wide.dx + radius; dx++) {
-          const value = cost(scale, dx, dy, few, false);
-          if (value < far.cost) far = { scale, dx, dy, cost: value };
+    candidates.sort((first, second) => second.value - first.value);
+    let far = null;
+    for (const start of candidates.slice(0, 4)) {
+      for (let scale = start.scale - 0.0225; scale <= start.scale + 0.0226; scale += 0.0075) {
+        for (let dy = start.dy - stepY - 1; dy <= start.dy + stepY + 1; dy++) {
+          for (let dx = start.dx - stepX - 1; dx <= start.dx + stepX + 1; dx++) {
+            if (missing(scale, dx, dy) > missingLimit) continue;
+            const value = score(scale, dx, dy, few);
+            if (!far || value > far.value) far = { scale, dx, dy, value };
+          }
         }
       }
     }
-    // Score both candidates with their own offset, then keep that offset for
-    // the full-resolution refinement below.
-    const nearOffset = offset;
-    offset = offsetAt(far.scale, far.dx, far.dy);
-    far = search(far);
-    if (far.cost < best.cost * 0.5) best = far;
-    else offset = nearOffset;
+    const nearMatch = match(best.scale, best.dx, best.dy, picked).value;
+    let finalMatch = nearMatch;
+    if (far) {
+      const nearOffset = offset;
+      offset = offsetAt(far.scale, far.dx, far.dy);
+      const fine = search(far);
+      const fineMatch = match(fine.scale, fine.dx, fine.dy, picked).value;
+      if (fineMatch >= reframedMatch && 1 - fineMatch < (1 - nearMatch) * 0.6 &&
+          missing(fine.scale, fine.dx, fine.dy) <= missingLimit + 0.02) {
+        best = fine;
+        finalMatch = fineMatch;
+      } else {
+        offset = nearOffset;
+      }
+    }
+    let mean = 0, square = 0;
+    for (const cell of picked) { mean += smoothOriginal[cell]; square += smoothOriginal[cell] ** 2; }
+    mean /= picked.length;
+    // Only detailed surroundings can prove that the framing was lost.
+    lost = finalMatch < lostMatch && square / picked.length - mean * mean > 100;
   }
-  }
-  if (identity < 0.4 || best.cost > identity * 0.92) return null;
+  if (lost || identity < 0.4 || best.cost > identity * 0.92) return { transform: null, lost };
 
   // Refine the shift at analysis resolution around the coarse answer.
   const fullCx = (width - 1) / 2;
@@ -242,7 +308,65 @@ function estimateAlignment(rendered, rc, original, oc, width, height, usable, us
       if (value < refined.cost) refined = { dx: baseX + dx, dy: baseY + dy, cost: value };
     }
   }
-  return { scale: best.scale, dx: refined.dx, dy: refined.dy };
+  return { transform: { scale: best.scale, dx: refined.dx, dy: refined.dy }, lost: false };
+}
+
+// Box blur, with the window cut at the borders.
+function blur(values, width, height, radius) {
+  const out = new Float32Array(values.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let total = 0;
+      let count = 0;
+      for (let oy = Math.max(0, y - radius); oy <= Math.min(height - 1, y + radius); oy++) {
+        for (let ox = Math.max(0, x - radius); ox <= Math.min(width - 1, x + radius); ox++) {
+          total += values[oy * width + ox];
+          count++;
+        }
+      }
+      out[y * width + x] = total / count;
+    }
+  }
+  return out;
+}
+
+// Selection bounds in a coverage map, right and bottom exclusive.
+function coverageBox(coverage, width, height) {
+  const box = { left: width, top: height, right: 0, bottom: 0 };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!coverage[y * width + x]) continue;
+      if (x < box.left) box.left = x;
+      if (x >= box.right) box.right = x + 1;
+      if (y < box.top) box.top = y;
+      box.bottom = y + 1;
+    }
+  }
+  return box.right ? box : { left: 0, top: 0, right: width, bottom: height };
+}
+
+// Part of the crop that a transform really covers, in crop pixels. A gap of a
+// few pixels is filled by repeating the edge; a wider one stays empty.
+function coveredRange(size, scale, shift) {
+  const center = (size - 1) / 2;
+  const from = center + (-center - shift) / scale;
+  const to = center + (center - shift) / scale;
+  const tolerance = Math.max(2, size * 0.01);
+  return [from > tolerance ? Math.ceil(from) : 0, size - 1 - to > tolerance ? Math.floor(to) + 1 : size];
+}
+
+function missingShare(coverage, width, height, [left, right], [top, bottom]) {
+  let selected = 0;
+  let empty = 0;
+  for (let y = 0; y < height; y++) {
+    const outside = y < top || y >= bottom;
+    for (let x = 0; x < width; x++) {
+      if (!coverage[y * width + x]) continue;
+      selected++;
+      if (outside || x < left || x >= right) empty++;
+    }
+  }
+  return selected ? empty / selected : 0;
 }
 
 function resample(data, components, width, height, { scale, dx, dy }) {
@@ -649,7 +773,7 @@ function gaussianTable(amount) {
 
 // Single full-resolution pass: alignment, tone curves, light field and grain,
 // written straight into RGBA (Uint8ClampedArray rounds and clamps for free).
-function compose(width, height, source, rc, coverage, { transform, luts, field, fieldScale, grain }) {
+function compose(width, height, source, rc, coverage, { transform, luts, field, fieldScale, grain, columns, rows }) {
   const rgba = new Uint8ClampedArray(width * height * 4);
   const lr = luts ? luts[0] : null, lg = luts ? luts[1] : null, lb = luts ? luts[2] : null;
   const cx = (width - 1) / 2, cy = (height - 1) / 2;
@@ -722,6 +846,7 @@ function compose(width, height, source, rc, coverage, { transform, luts, field, 
         n = (n + 1) & 65535;
         r += value; g += value; b += value;
       }
+      if (columns && (x < columns[0] || x >= columns[1] || y < rows[0] || y >= rows[1])) alpha = 0;
       rgba[out] = r; rgba[out + 1] = g; rgba[out + 2] = b; rgba[out + 3] = alpha;
     }
   }
@@ -762,7 +887,7 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
     if (count < minSamples) {
       report.note = 'quá ít nền quanh vùng chọn để khớp màu';
     } else {
-      const indices = sampleIndices(usable, count, 60000);
+      let indices = sampleIndices(usable, count, 60000);
       // Full-resolution pixels at the centre of sampled analysis cells.
       const positions = Uint32Array.from(sampleIndices(usable, count, 4000), index => {
         const ax = index % aw, ay = (index - ax) / aw;
@@ -771,7 +896,9 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
         return y * width + x;
       });
       if (options.align) {
-        const coarse = estimateAlignment(lowRendered, 3, lowOriginal, 3, aw, ah, usable, count);
+        const { transform: coarse, lost } = estimateAlignment(
+          lowRendered, 3, lowOriginal, 3, aw, ah, usable, count, coverageBox(lowCoverage, aw, ah));
+        if (lost) report.misaligned = true;
         if (coarse) {
           // Analysis-space shift scaled to full resolution, then refined there.
           const start = { scale: coarse.scale, step: factor, dx: coarse.dx * factor, dy: coarse.dy * factor };
@@ -782,11 +909,23 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
             scale: plan.transform.scale, dx: plan.transform.dx / factor, dy: plan.transform.dy / factor,
           });
           report.alignment = plan.transform;
+          plan.columns = coveredRange(width, plan.transform.scale, plan.transform.dx);
+          plan.rows = coveredRange(height, plan.transform.scale, plan.transform.dy);
+          report.missing = missingShare(coverage, width, height, plan.columns, plan.rows);
+          // Pixels the result does not have say nothing about its color.
+          indices = indices.filter(index => {
+            const x = (index % aw) * factor, y = Math.floor(index / aw) * factor;
+            return x >= plan.columns[0] && x < plan.columns[1] && y >= plan.rows[0] && y < plan.rows[1];
+          });
+          for (let index = 0; index < usable.length; index++) {
+            const x = (index % aw) * factor, y = Math.floor(index / aw) * factor;
+            if (x < plan.columns[0] || x >= plan.columns[1] || y < plan.rows[0] || y >= plan.rows[1]) usable[index] = 0;
+          }
         }
         lap('align');
       }
       report.before = medianDifference(lowRendered, 3, lowOriginal, 3, indices);
-      if (options.colorMatch) {
+      if (options.colorMatch && !report.misaligned) {
         const fit = fitColor(lowRendered, 3, lowOriginal, 3, indices);
         if (fit) {
           plan.luts = fit.luts;
@@ -850,7 +989,13 @@ function describeReport(report) {
     parts.push('lệch nền ' + report.before.toFixed(1) + ' → ' + report.after.toFixed(1));
   }
   if (report.grain) parts.push('thêm grain ' + report.grain.toFixed(1));
-  if (report.after != null && report.after > 20) {
+  if (report.missing > 0.005) {
+    parts.push('model dời khung làm mất ' + Math.max(1, Math.round(report.missing * 100)) +
+      '% vùng chọn (chỗ đó để trống, vẫn thấy ảnh gốc), nên chạy lại');
+  }
+  if (report.misaligned) {
+    parts.push('ảnh trả về không khớp khung ảnh gốc nên chưa căn được, nên chạy lại');
+  } else if (report.after != null && report.after > 20) {
     parts.push('nền quanh vùng chọn vẫn khác nhiều: ảnh trả về có thể đã bị vẽ lại hoặc dời khung, nên chạy lại');
   }
   return parts.join(' · ');

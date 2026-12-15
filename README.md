@@ -113,10 +113,10 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
 
    **Tùy chọn sửa vùng chọn** (mục ẩn trong panel):
    - **Khớp màu nền**: GPT Image vẽ lại cả vùng cắt nên thường lệch màu. Panel đo độ lệch ở phần nền *ngoài* vùng chọn (phần model lẽ ra phải giữ nguyên), dựng tone curve 3 vùng shadow/mid/highlight cho từng kênh cộng một trường bù ánh sáng mượt, rồi áp lên **toàn bộ** kết quả, kể cả bên trong vùng chọn.
-   - **Căn lệch ảnh trả về**: dò và bù lệch vị trí/zoom nhỏ (±1–3%) của ảnh trả về trước khi ghép.
+   - **Căn lệch ảnh trả về**: dò và bù lệch vị trí/zoom của ảnh trả về trước khi ghép. Nếu ảnh không khớp khung, panel báo nên chạy lại.
    - **Khớp grain**: thêm hạt nhiễu để vùng sửa không bị "mịn nhựa" so với ảnh gốc.
    - **Hòa mép**: làm mềm mask phía trong mép vùng chọn.
-   - **Ngữ cảnh**: phần ảnh gửi thêm quanh vùng chọn (20–150%). Rộng hơn giúp model bắt ánh sáng tốt hơn nhưng phần sửa có ít điểm ảnh hơn.
+   - **Ngữ cảnh**: phần ảnh gửi thêm quanh vùng chọn (20–150%, tự giảm khi vùng cắt vượt quá canvas). Rộng hơn giúp model bắt ánh sáng tốt hơn nhưng phần sửa có ít điểm ảnh hơn.
    - **Mở rộng / thu mask**: ±px trước khi gửi, không đổi vùng chọn trong Photoshop.
    - **Số biến thể**: chạy nhiều lượt GPT Image, gom vào group `InpaintKit · Biến thể`.
    - **Hòa màu lại layer đang chọn**: thêm Curves `InpaintKit · Khớp màu` clip vào layer kết quả. Chỉnh sửa được và không phá ảnh. Chỉ dùng được với layer có mask tạo từ bản 0.3.0 trở lên, vì layer phải còn pixel ngoài mask để đo màu.

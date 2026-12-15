@@ -399,7 +399,12 @@ async function captureSelection({ withGuide, context, maskAmount }) {
     // Limit extra context, not the selection itself. Keep this geometry in
     // document pixels so the generated edit can be aligned to the original mask.
     const contextSide = Math.min(extent + Math.max(32, Math.ceil(extent * context)), cropContextLimit);
-    const side = Math.min(Math.max(doc.width, doc.height), Math.max(extent, contextSide));
+    // A crop larger than the canvas needs padding bars, which the model tends to
+    // fill by re-framing the image. Give up some context to stay square instead,
+    // as long as at least the narrowest context setting (20%) is left.
+    const canvasSide = Math.min(doc.width, doc.height);
+    const side = canvasSide >= extent * 1.2 ? Math.min(Math.max(extent, contextSide), canvasSide)
+      : Math.min(Math.max(doc.width, doc.height), Math.max(extent, contextSide));
     const cropWidth = Math.min(side, doc.width);
     const cropHeight = Math.min(side, doc.height);
     const [left, right] = cropAxis(bounds.left, bounds.right, cropWidth, doc.width);

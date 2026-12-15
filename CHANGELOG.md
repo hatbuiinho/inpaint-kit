@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.7.3
+- Sửa lỗi "Sửa vùng chọn" ghép nhầm vị trí và kéo vệt ở mép, hay gặp khi vùng chọn sát mép ảnh hoặc trang có mảng trắng lớn: căn lệch giờ so theo nét vẽ và loại các vị trí làm mất quá nhiều vùng chọn.
+- Vùng cắt gửi cho model được giữ vuông trong canvas khi còn đủ ngữ cảnh, để model ít dời khung hơn.
+- Khi model dời khung làm mất một phần vùng chọn, phần đó để trống (vẫn thấy ảnh gốc) và panel báo mất bao nhiêu. Khi ảnh trả về không khớp khung, panel báo nên chạy lại.
+
 ## 0.7.2
 - Nút "Khởi động lại Photoshop" khi plugin cũ hơn Connector: Connector yêu cầu Photoshop tắt (vẫn hỏi lưu file), cài plugin rồi tự mở lại Photoshop.
 - macOS: plugin được cài thử ngay khi cập nhật, sau đó chỉ cần khởi động lại Photoshop; Connector kiểm tra lại khi Photoshop tắt.
