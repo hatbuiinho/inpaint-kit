@@ -109,7 +109,7 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
 
    Để điền theo cảnh xung quanh hoặc tạo thêm nội dung, chọn tác vụ nhanh **Generative fill** rồi bấm nút chạy. Có thể để trống mô tả để plugin điền theo ngữ cảnh. Bấm lại tác vụ nhanh để quay về **Sửa vùng chọn**.
 
-   Để mở rộng cảnh, tăng kích thước canvas, rồi chọn phần mới và một dải nhỏ sát mép ảnh để nối cảnh. Phần mới có thể là nền trắng, nền màu hoặc trong suốt. Để đổi nhân vật bằng ảnh profile, bấm **Đổi nhân vật…** và chọn profile đích.
+   Để mở rộng cảnh, tăng kích thước canvas, rồi chọn phần mới và một dải nhỏ sát mép ảnh để nối cảnh. Phần mới có thể là nền trắng, nền màu hoặc trong suốt. Để đổi nhân vật bằng ảnh profile, bấm **Đổi nhân vật…** và chọn profile đích: danh sách có sẵn các ảnh trong thư mục profile và tự gắn ảnh bạn chọn. Cũng có thể bấm **Chọn ảnh…** để lấy ảnh từ máy, hoặc **Từ layer đang chọn**.
 
    **Tùy chọn sửa vùng chọn** (mục ẩn trong panel):
    - **Khớp màu nền**: GPT Image vẽ lại cả vùng cắt nên thường lệch màu. Panel đo độ lệch ở phần nền *ngoài* vùng chọn (phần model lẽ ra phải giữ nguyên), dựng tone curve 3 vùng shadow/mid/highlight cho từng kênh cộng một trường bù ánh sáng mượt, rồi áp lên **toàn bộ** kết quả, kể cả bên trong vùng chọn.

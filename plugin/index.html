@@ -435,6 +435,11 @@
       <sp-dropdown id="swap-profile" aria-label="Profile đích" placeholder="Chọn profile đích">
         <sp-menu id="swap-profile-menu" slot="options"></sp-menu>
       </sp-dropdown>
+      <div class="chip-row">
+        <img id="swap-preview" class="profile-thumbnail" alt="Ảnh profile đích" hidden>
+        <sp-action-button id="swap-add-file" class="chip" title="Chọn ảnh nhân vật PNG hoặc JPG từ máy">Chọn ảnh…</sp-action-button>
+        <sp-action-button id="swap-add-layer" class="chip" title="Dùng layer đang chọn trong Photoshop làm ảnh nhân vật">Từ layer đang chọn</sp-action-button>
+      </div>
       <p id="swap-hint" class="hint"></p>
     </div>
     <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>

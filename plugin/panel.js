@@ -691,7 +691,7 @@ async function run(action) {
     'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
-    'cmyk-profile', 'cmyk-intent', 'swap-mode', 'swap-profile', 'swap-action', 'fill-action'].map(byId)
+    'cmyk-profile', 'cmyk-intent', 'swap-mode', 'swap-profile', 'swap-add-file', 'swap-add-layer', 'swap-action', 'fill-action'].map(byId)
     .concat(variantButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
@@ -824,8 +824,8 @@ async function createImage(edit) {
   const selectionAction = edit ? activeSelectionAction : '';
   const swap = selectionAction === 'swap';
   const fill = selectionAction === 'fill';
-  const targetIndex = swap ? references.findIndex(ref => ref.key === swapProfileKey && ref.character) : -1;
-  if (swap && targetIndex < 0) throw new Error('Chọn profile đích hoặc gõ @ để thêm profile nhân vật.');
+  const targetIndex = swap ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
+  if (swap && targetIndex < 0) throw new Error('Chọn profile đích, hoặc bấm “Chọn ảnh…” để lấy ảnh nhân vật từ máy.');
   if (!swap && !fill && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
   const swapMode = byId('swap-mode').selectedIndex === 1 ? 1 : 0;
   const swapTarget = references[targetIndex];
@@ -900,7 +900,7 @@ async function createImage(edit) {
       throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
     }
     const request = swapTarget
-      ? characterSwapPrompt(instruction, swapTarget.character, targetIndex + 1, swapMode)
+      ? characterSwapPrompt(instruction, swapName(swapTarget), targetIndex + 1, swapMode)
       : selectionEditPrompt(instruction, fill);
     const canvasContext = selection.transparency
       ? (fill ? transparentCanvasPrompt + ' Lấp phần trống nằm trong vùng chỉnh sửa và nối liền với ảnh gốc. ' : transparentCanvasPrompt + ' ')
@@ -960,7 +960,7 @@ async function createImage(edit) {
     }
     const total = finished();
     rememberRun(instruction, true, total,
-      swapTarget ? { key: swapTarget.key, name: swapTarget.character, mode: swapMode } : undefined, fill);
+      swapTarget ? { key: swapTarget.key, name: swapName(swapTarget), mode: swapMode } : undefined, fill);
     const seconds = value => (value / 1000).toFixed(1) + ' s';
     const crop = selection.crop;
     console.log('[TTPQ AI Studio] Thời gian', {
@@ -1037,10 +1037,16 @@ function renderHistory() {
     button.addEventListener('click', () => {
       if (busy) return;
       if (item.swap) {
-        swapProfileKey = item.swap.key;
         byId('swap-mode').selectedIndex = item.swap.mode;
       }
       setSelectionAction(action);
+      if (item.swap) {
+        try {
+          selectSwapProfile(item.swap.key);
+        } catch (error) {
+          showStatus(error.message);
+        }
+      }
       byId('prompt').value = item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
       byId('prompt').focus?.();
     });
@@ -2796,6 +2802,8 @@ async function loadProfileFolder(folder) {
     profile.mention = counts.get(profile.name.toLowerCase()) > 1 ? profile.file.name : profile.name;
     profile.search = normalizeProfileName(profile.name);
   }
+  renderSwapProfiles();
+  updateSwapHint();
   byId('profile-folder-status').textContent = folder.name + ' · ' + characterProfiles.length + ' profile';
 }
 
@@ -2838,16 +2846,14 @@ function renderProfileSuggestions() {
         const value = range.value.slice(0, range.start) + mention + suffix;
         if (value.length > promptLimit) throw new Error('Mô tả tối đa ' + promptLimit + ' ký tự.');
         const existing = references.find(reference => reference.key === key);
-        if (existing) {
+        if (swap) {
+          selectSwapProfile(key);
+        } else if (existing) {
           existing.character = profile.mention;
           existing.role = 'subject';
           renderReferences();
         } else {
           addReferences([profile.file], profile.mention);
-        }
-        if (swap) {
-          swapProfileKey = key;
-          renderSwapProfiles();
         }
         prompt.value = value;
         list.hidden = true;
@@ -3026,23 +3032,132 @@ function characterSwapPrompt(description, character, referenceNumber, mode) {
   return [target, reference, identity, scope, integration].join(' ');
 }
 
+let swapChoices = [];
+
+function swapName(reference) {
+  return reference.character || reference.name.replace(/\.[^.]+$/, '');
+}
+
+// Images already attached come first, then the rest of the profile folder.
 function renderSwapProfiles() {
-  const choices = [{ id: '', name: 'Chọn profile đích' }, ...references.flatMap(ref =>
-    ref.character ? [{ id: ref.key, name: ref.character }] : [])];
-  renderMenu('swap-profile-menu', choices, choices.some(choice => choice.id === swapProfileKey) ? swapProfileKey : '');
+  const attached = references.map(ref => ({ id: ref.key, name: swapName(ref) }));
+  const known = new Set(attached.map(choice => choice.id));
+  const folder = characterProfiles.map(profile => ({ id: localFileSystem.getFsUrl(profile.file), name: profile.mention }))
+    .filter(choice => !known.has(choice.id));
+  const target = references.find(ref => ref.key === swapProfileKey);
+  swapChoices = [{ id: '', name: 'Chọn profile đích' }, ...attached, ...folder];
+  renderMenu('swap-profile-menu', swapChoices, target ? swapProfileKey : '');
+  const preview = byId('swap-preview');
+  preview.hidden = !target?.preview;
+  if (target?.preview) preview.setAttribute('src', target.preview);
+}
+
+// Make an image the swap target. One attached only for this purpose replaces the
+// previous one, so an old profile is never sent along as an extra character.
+function useSwapProfile(key, attach) {
+  const before = references;
+  try {
+    references = references.filter(ref => !ref.swapOnly || ref.key === key);
+    if (!references.some(ref => ref.key === key)) {
+      attach();
+      const added = references.find(ref => ref.key === key);
+      if (added) added.swapOnly = true;
+    }
+    swapProfileKey = key;
+  } catch (error) {
+    references = before;
+    throw error;
+  } finally {
+    renderReferences();
+  }
+}
+
+// The swap target must not slip into other requests as a reference: set it aside
+// while another action or mode is active and bring it back on return.
+let parkedSwapReference;
+
+function syncSwapReference(active) {
+  if (!active) {
+    const target = references.find(ref => ref.swapOnly);
+    if (!target) return;
+    parkedSwapReference = target;
+    references = references.filter(ref => !ref.swapOnly);
+    renderReferences();
+  } else if (parkedSwapReference) {
+    const target = parkedSwapReference;
+    parkedSwapReference = undefined;
+    if (references.length < referenceLimit && !references.some(ref => ref.key === target.key)) references.push(target);
+    renderReferences();
+  }
+}
+
+function selectSwapProfile(key) {
+  if (!key || references.some(ref => ref.key === key)) {
+    useSwapProfile(key, () => {});
+    return;
+  }
+  const found = characterProfiles.find(item => localFileSystem.getFsUrl(item.file) === key);
+  if (found) {
+    useSwapProfile(key, () => addReferences([found.file], found.mention));
+    return;
+  }
+  useSwapProfile('', () => {});
+  throw new Error('Không còn ảnh profile này. Hãy chọn lại profile đích.');
+}
+
+async function pickSwapProfile() {
+  const file = await localFileSystem.getFileForOpening({ types: ['png', 'jpg', 'jpeg'] });
+  if (!file) return '';
+  const name = file.name.replace(/\.[^.]+$/, '');
+  useSwapProfile(localFileSystem.getFsUrl(file), () => addReferences([file], name));
+  return 'Đã chọn profile đích: ' + name;
+}
+
+async function pickSwapLayer() {
+  const image = await core.executeAsModal(async () => {
+    if (!app.documents.length) throw new Error('Mở ảnh có layer nhân vật trong Photoshop trước.');
+    const doc = app.activeDocument;
+    const layers = Array.from(doc.activeLayers);
+    if (layers.length !== 1) throw new Error('Chọn đúng một layer chứa ảnh nhân vật trong bảng Layers.');
+    return captureReference(doc, layers[0]);
+  }, { commandName: 'TTPQ: Đọc ảnh profile' });
+  // Read the layer again if it is already the target: it may have changed.
+  const before = references;
+  references = references.filter(ref => ref.key !== image.key || !ref.swapOnly);
+  try {
+    useSwapProfile(image.key, () => addReferences([image]));
+  } catch (error) {
+    references = before;
+    renderReferences();
+    throw error;
+  }
+  return 'Đã chọn profile đích từ layer: ' + image.name.replace(/\.[^.]+$/, '');
 }
 
 function updateSwapHint() {
   const maskHint = byId('swap-mode').selectedIndex === 1
     ? 'Chọn hết phần nhân vật cần thay và chừa chỗ cho đường bao mới.'
     : 'Khoanh trọn tóc, tai, hàm và chừa một phần cổ để ghép.';
-  byId('swap-hint').textContent = 'Gõ @ trong ô bên dưới để thêm profile. ' + maskHint;
+  byId('swap-hint').textContent = (characterProfiles.length ? '' : 'Chọn thư mục profile trong Cài đặt để có sẵn danh sách. ') + maskHint;
 }
 
 byId('swap-profile').addEventListener('change', event => {
   if (busy) return;
-  swapProfileKey = references.filter(ref => ref.character)[event.target.selectedIndex - 1]?.key ?? '';
+  const key = swapChoices[event.target.selectedIndex]?.id ?? '';
+  if (key === swapProfileKey) return;
+  // The menu is rebuilt here, so let the dropdown finish its own change first.
+  setTimeout(() => {
+    if (busy) return;
+    try {
+      selectSwapProfile(key);
+    } catch (error) {
+      renderSwapProfiles();
+      showStatus(error.message);
+    }
+  }, 0);
 });
+byId('swap-add-file').addEventListener('click', () => run(pickSwapProfile));
+byId('swap-add-layer').addEventListener('click', () => run(pickSwapLayer));
 byId('swap-mode').addEventListener('change', updateSwapHint);
 let variantChoice = 1;
 let variantButtons = [];
@@ -3050,6 +3165,7 @@ let variantButtons = [];
 function updatePromptComposer() {
   const swap = activeSelectionAction === 'swap';
   const fill = activeSelectionAction === 'fill';
+  syncSwapReference(swap && editMode && !toolsMode);
   byId('prompt-label').textContent = toolsMode ? 'Yêu cầu cho Codex · Photoshop'
     : !editMode ? 'Mô tả ảnh' : swap ? 'Nhân vật cần thay (không bắt buộc)'
       : fill ? 'Mô tả nội dung điền (không bắt buộc)' : 'Mô tả chỉnh sửa';
