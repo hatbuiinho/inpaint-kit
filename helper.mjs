@@ -7,7 +7,7 @@ import {
   appDir, codexExecArgs, codexPackage, installInfo, isVersion, nodeSatisfies, npmCli, productVersion, readCodexConfig,
   root, verifiedCodexVersion, writeCodexConfig,
 } from './connector-config.mjs';
-import { appInfo, appRollback, appUpdate, diagnostics, pluginInstall, pluginState } from './updater.mjs';
+import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginInstall, pluginState } from './updater.mjs';
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
 
@@ -88,6 +88,7 @@ async function handle(directory, signal) {
     if (payload?.type === 'app-rollback') { reply = await appRollback(directory, signal); break job; }
     if (payload?.type === 'diagnostics') { reply = await diagnostics(); break job; }
     if (payload?.type === 'plugin-install') { reply = await pluginInstall(signal); break job; }
+    if (payload?.type === 'photoshop-restart') { reply = await photoshopRestart(); break job; }
     if (payload?.type === 'copy-image') { reply = await copyImage(payload, directory); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
@@ -231,6 +232,7 @@ async function statusReply(request, account) {
     installed: Boolean(await installInfo()),
     pluginInstall: await pluginState(),
     pluginTools: true,
+    photoshopRestart: true,
     clipboard: true,
     photoshopAgent: true,
     models: signedIn ? await listImageWorkflowModels(request) : [],

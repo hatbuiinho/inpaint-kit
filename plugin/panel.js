@@ -1816,7 +1816,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
-    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopAgent: Boolean(reply.photoshopAgent),
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent),
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
@@ -1837,8 +1837,8 @@ async function checkConnection(session) {
   }
   if (reply.auth === 'chatgpt') {
     if (pluginBehind()) {
-      return account.pluginInstall?.state === 'waiting' ? pluginNote()
-        : { text: pluginNote(), action: { label: 'Cài lại plugin', onClick: reinstallPlugin } };
+      const action = pluginAction();
+      return action ? { text: pluginNote(), action } : pluginNote();
     }
     return connectorOutdated()
       ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
@@ -2357,16 +2357,46 @@ function manualPluginHint(path) {
 }
 
 function pluginNote() {
-  const state = account?.pluginInstall;
   const target = account.connectorVersion;
-  if (state?.state === 'waiting' && state.version === target) {
-    return 'Plugin đang chạy ' + pluginVersion() + '. ' + afterQuit(target);
+  const state = account.pluginInstall?.version === target ? account.pluginInstall : null;
+  const running = 'Plugin đang chạy ' + pluginVersion() + '. ';
+  if (state?.state === 'restarting') return running + 'Đang chờ Photoshop tắt để cài plugin ' + target + '.';
+  if (state?.state === 'failed') {
+    return 'Chưa cài được plugin ' + target + (state.error ? ' (' + state.error + ')' : '') + '. ' +
+      (account.photoshopRestart ? 'Bấm Khởi động lại Photoshop để thử lại, hoặc: ' : '') + manualPluginHint(state.manualCcx);
   }
-  if (state?.state === 'failed' && state.version === target) {
-    return 'Chưa cài được plugin ' + target + (state.error ? ' (' + state.error + ')' : '') + '. ' + manualPluginHint(state.manualCcx);
+  if (!account.photoshopRestart) {
+    return state?.state === 'waiting' ? running + afterQuit(target)
+      : 'Plugin đang chạy ' + pluginVersion() + ' nhưng Connector đã lên ' + target + '. Bấm Cài lại plugin rồi tắt hẳn Photoshop và mở lại.';
   }
-  return 'Plugin đang chạy ' + pluginVersion() + ' nhưng Connector đã lên ' + target +
-    '. Bấm Cài lại plugin rồi tắt hẳn Photoshop và mở lại.';
+  if (state?.state === 'installed' || state?.early) {
+    return running + (state.reopened ? 'Photoshop mở lại trước khi cài xong plugin ' + target : 'Đã cài plugin ' + target) +
+      '. Khởi động lại Photoshop để dùng.';
+  }
+  return running + (state?.missed ? 'Photoshop mở lại trước khi Connector kịp cài plugin ' + target + '. ' : '') +
+    'Bấm Khởi động lại Photoshop: Connector sẽ tắt Photoshop, cài plugin ' + target +
+    (onWindows() ? ' (chọn Yes khi Windows hỏi quyền)' : '') + ' rồi mở lại.';
+}
+
+// The one step left to run the plugin that matches the Connector; null while it is under way.
+function pluginAction() {
+  const state = account?.pluginInstall;
+  if (account?.photoshopRestart) {
+    return state?.state === 'restarting' && state.version === account.connectorVersion ? null
+      : { label: 'Khởi động lại Photoshop', onClick: restartPhotoshop };
+  }
+  return state?.state === 'waiting' ? null : { label: 'Cài lại plugin', onClick: reinstallPlugin };
+}
+
+async function restartPhotoshop() {
+  if (busy) return;
+  await run(async () => {
+    const session = await findSession();
+    const reply = await call({ type: 'photoshop-restart' }, session);
+    return 'Đang tắt Photoshop để cài plugin ' + reply.version + ', xong sẽ tự mở lại' +
+      (onWindows() ? ' (chọn Yes khi Windows hỏi quyền)' : '') +
+      '. Nếu Photoshop hỏi lưu file, hãy trả lời; nếu không tự tắt, hãy tắt bằng tay. Bấm Cancel để ở lại.';
+  });
 }
 
 async function reinstallPlugin() {
@@ -2433,9 +2463,8 @@ function renderVersion() {
   }
   if (info?.newer && info.blocker) card.appendChild(el('span', { class: 'card-note warn' }, info.blocker));
   const actions = el('div', { class: 'card-actions' });
-  if (behind && account?.pluginInstall?.state !== 'waiting') {
-    actions.appendChild(cardButton('Cài lại plugin', reinstallPlugin, { cta: true, disabled: busy }));
-  }
+  const pluginStep = behind ? pluginAction() : null;
+  if (pluginStep) actions.appendChild(cardButton(pluginStep.label, pluginStep.onClick, { cta: true, disabled: busy }));
   const canUpdate = connectorState === 'ready' && account?.connectorVersion;
   if (info?.newer && !info.blocker && canUpdate) {
     actions.appendChild(cardButton('Cập nhật lên ' + info.latest, () => updateApp('update'), { cta: true, disabled: busy }));
@@ -2491,6 +2520,13 @@ async function updateApp(kind) {
         appUpdateInfo = await call({ type: 'app-info' }, next);
       }
       const done = (kind === 'rollback' ? '✓ Đã quay lại bản ' : '✓ Đã cập nhật lên ') + reply.version + '. ';
+      if (next && account?.photoshopRestart && (reply.pluginPending || reply.pluginInstalled)) {
+        return {
+          text: done + (reply.pluginInstalled ? 'Khởi động lại Photoshop để dùng plugin mới.'
+            : 'Khởi động lại Photoshop để cài plugin mới' + (onWindows() ? ' (chọn Yes khi Windows hỏi quyền)' : '') + '.'),
+          action: { label: 'Khởi động lại Photoshop', onClick: restartPhotoshop },
+        };
+      }
       if (reply.pluginPending) {
         return done + afterQuit(reply.version);
       }

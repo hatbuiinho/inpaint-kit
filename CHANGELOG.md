@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.7.2
+- Nút "Khởi động lại Photoshop" khi plugin cũ hơn Connector: Connector yêu cầu Photoshop tắt (vẫn hỏi lưu file), cài plugin rồi tự mở lại Photoshop.
+- macOS: plugin được cài thử ngay khi cập nhật, sau đó chỉ cần khởi động lại Photoshop; Connector kiểm tra lại khi Photoshop tắt.
+- Connector nhận ra Photoshop tắt trong khoảng 1 giây (trước là 4 giây), báo khi cài xong, và panel nói rõ nếu Photoshop được mở lại trước khi kịp cài.
+
 ## 0.7.1
 - Sửa lỗi "Image data with alpha cannot be encoded as jpeg" khi sửa vùng chọn trên ảnh không có layer Background.
 

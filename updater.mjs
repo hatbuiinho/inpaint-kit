@@ -1,6 +1,5 @@
 // Plugin + Connector updates from GitHub Releases, run by the Connector (the panel cannot
 // start programs). A release carries release.json plus one installer ZIP per platform.
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osRelease, tmpdir } from 'node:os';
@@ -9,6 +8,7 @@ import { inflateRawSync } from 'node:zlib';
 import {
   appDir, installInfo, isVersion, logPath, nodeSatisfies, productVersion, readCodexConfig, releaseRepo, root,
 } from './connector-config.mjs';
+import { findPhotoshop, notify, openPhotoshop, photoshopApp, processAlive, quitPhotoshop, run } from './photoshop.mjs';
 
 const releaseJsonUrl = `https://github.com/${releaseRepo}/releases/latest/download/release.json`;
 const releasesPage = `https://github.com/${releaseRepo}/releases`;
@@ -99,26 +99,6 @@ export async function appInfo(force) {
   };
 }
 
-function run(command, args, signal, timeoutMs = 120_000) {
-  return new Promise((resolveRun, reject) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    child.stdout.on('data', chunk => { output = (output + chunk).slice(-4000); });
-    child.stderr.on('data', chunk => { output = (output + chunk).slice(-4000); });
-    const kill = () => child.kill();
-    const timer = setTimeout(kill, timeoutMs);
-    signal?.addEventListener('abort', kill, { once: true });
-    child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('exit', code => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', kill);
-      if (signal?.aborted) reject(signal.reason);
-      else if (code === 0) resolveRun(output);
-      else reject(new Error(output.trim().split('\n').slice(-2).join(' ') || 'mã thoát ' + code));
-    });
-  });
-}
-
 // Extract a ZIP (stored or deflated entries) without relying on tar/unzip being present.
 async function unzip(bytes, destination) {
   let end = bytes.length - 22;
@@ -173,19 +153,9 @@ async function readPluginState() {
 }
 
 async function writePluginState(state) {
-  await writeFile(pluginStatePath, JSON.stringify({ ...state, at: Date.now() }, null, 2), { mode: 0o600 });
-}
-
-export async function photoshopRunning() {
-  if (process.env.TTPQ_PHOTOSHOP_RUNNING) return process.env.TTPQ_PHOTOSHOP_RUNNING === '1'; // tests only
-  try {
-    if (process.platform === 'win32') {
-      return /^"Photoshop\.exe"/im.test(await run('tasklist.exe', ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq Photoshop.exe']));
-    }
-    return (await run('/bin/ps', ['-axco', 'command'])).split('\n').some(line => line.trim().startsWith('Adobe Photoshop'));
-  } catch {
-    return false;
-  }
+  const temporary = pluginStatePath + '.tmp';
+  await writeFile(temporary, JSON.stringify({ ...state, at: Date.now() }, null, 2), { mode: 0o600 });
+  await rename(temporary, pluginStatePath);
 }
 
 // Versions of this plugin Adobe's installer reports (one per Photoshop version); empty when
@@ -234,7 +204,7 @@ async function installCcxWindows(path, version, upia, signal) {
 }
 
 async function installCcx(path, version, signal) {
-  if (process.env.TTPQ_SKIP_PLUGIN_INSTALL === '1') return { pluginInstalled: false, manualCcx: null }; // tests only
+  if (system.install) return system.install(version);
   const upia = await upiaPath();
   let problem = 'Không tìm thấy trình cài plugin của Adobe (Creative Cloud).';
   if (process.platform === 'win32') {
@@ -259,62 +229,198 @@ async function installCcx(path, version, signal) {
   return { pluginInstalled: false, manualCcx, problem };
 }
 
-// Photoshop keeps the running plugin and Adobe's installer does not reliably replace it while
-// Photoshop is open, so the plugin is installed once Photoshop has quit.
-async function installPluginWhenClosed(version, signal) {
-  if (!await exists(ccxCopy)) return { pluginInstalled: false, pluginPending: false, manualCcx: null };
-  if (await photoshopRunning()) {
-    await writePluginState({ state: 'waiting', version });
-    console.log('[TTPQ] Sẽ cài plugin ' + version + ' khi Photoshop được tắt.');
-    startPluginWatcher();
-    return { pluginInstalled: false, pluginPending: true, manualCcx: null };
-  }
-  await writePluginState({ state: 'installing', version });
-  const result = await installCcx(ccxCopy, version, signal);
-  await writePluginState({ state: result.pluginInstalled ? 'installed' : 'failed', version, manualCcx: result.manualCcx, error: result.problem });
-  return { ...result, pluginPending: false };
-}
+// ---- Installing around a running Photoshop ----
+// Photoshop loads the plugin when it starts. plugin-install.json holds where the install stands:
+//   waiting     install once Photoshop (pid) quits; early = already installed while it was open,
+//               so only check it then; missed = Photoshop was reopened before the install ran
+//   restarting  the panel asked to quit Photoshop, install, and open `app` again
+//   installing, installed (reopened = Photoshop opened before the install finished), failed
+
+// Replaced by tests.
+export const system = { findPhotoshop, notify, openPhotoshop, photoshopApp, processAlive, quitPhotoshop,
+  install: null, earlyInstall: process.platform === 'darwin', quitTimeoutMs: 3 * 60_000 };
 
 let watcher = null;
+let checking = false;
+let installing = false;
+
+// Not being able to tell counts as running: installing is then postponed, never lost.
+async function currentPhotoshop() {
+  try {
+    return await system.findPhotoshop();
+  } catch (error) {
+    console.log('[TTPQ] Không kiểm tra được Photoshop: ' + error.message);
+    return { pid: 0, app: null };
+  }
+}
+
+async function verified(version) {
+  if (system.install) return system.installed === version;
+  const upia = await upiaPath();
+  return Boolean(upia) && (await listedVersions(upia)).includes(version);
+}
+
+// macOS: Adobe's installer often accepts the plugin while Photoshop is open; a normal restart is
+// then enough. Windows would ask for Administrator rights twice, so it waits.
+async function installEarly(version, signal) {
+  if (!system.earlyInstall) return false;
+  try {
+    if (system.install) await system.install(version);
+    else {
+      const upia = await upiaPath();
+      if (!upia) return false;
+      await run(upia, ['--install', ccxCopy], signal, 180_000);
+    }
+    return await verified(version);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    console.log('[TTPQ] Chưa cài được plugin khi Photoshop đang mở: ' + error.message);
+    return false;
+  }
+}
+
+// Photoshop is closed: install (or check the early install) and record the outcome.
+async function finishInstall(state, signal) {
+  const { version } = state;
+  installing = true;
+  try {
+    await writePluginState({ ...state, state: 'installing' });
+    const ready = state.early && await verified(version);
+    const result = ready ? { pluginInstalled: true, manualCcx: null } : await installCcx(ccxCopy, version, signal);
+    const reopened = !ready && Boolean(await currentPhotoshop());
+    await writePluginState({ state: result.pluginInstalled ? 'installed' : 'failed', version,
+      manualCcx: result.manualCcx, error: result.problem, ...(reopened ? { reopened } : {}) });
+    console.log('[TTPQ] ' + (result.pluginInstalled ? 'Đã cài plugin ' + version + '.' : 'Chưa cài được plugin ' + version + '.'));
+    return { ...result, reopened, ready };
+  } catch (error) {
+    await writePluginState({ state: 'failed', version, error: error.message });
+    throw error;
+  } finally {
+    installing = false;
+  }
+}
+
+// With `restart`, the Connector restarts right after this and its new process does the waiting.
+async function installPluginWhenClosed(version, signal, restart = false) {
+  if (process.env.TTPQ_SKIP_PLUGIN_INSTALL === '1') return { pluginInstalled: false, pluginPending: false, manualCcx: null }; // tests only
+  if (!system.install && !await exists(ccxCopy)) return { pluginInstalled: false, pluginPending: false, manualCcx: null };
+  const photoshop = await currentPhotoshop();
+  if (!photoshop) {
+    const { reopened, ready, ...result } = await finishInstall({ version }, signal);
+    return { ...result, pluginPending: false };
+  }
+  // Recorded first, so an interrupted early install is still finished later.
+  await writePluginState({ state: 'waiting', version, pid: photoshop.pid });
+  const early = await installEarly(version, signal);
+  await writePluginState({ state: 'waiting', version, pid: photoshop.pid, early });
+  console.log('[TTPQ] ' + (early ? 'Đã cài plugin ' + version + ' khi Photoshop đang mở; sẽ kiểm tra lại khi Photoshop tắt.'
+    : 'Sẽ cài plugin ' + version + ' khi Photoshop được tắt.'));
+  if (!restart) startPluginWatcher();
+  return { pluginInstalled: early, pluginPending: !early, manualCcx: null };
+}
+
+async function checkPhotoshop() {
+  const state = await readPluginState();
+  if (state?.state !== 'waiting' && state?.state !== 'restarting') {
+    clearInterval(watcher);
+    watcher = null;
+    return;
+  }
+  const restarting = state.state === 'restarting';
+  if (state.pid && system.processAlive(state.pid)) {
+    if (restarting && Date.now() - state.requestedAt > system.quitTimeoutMs) {
+      console.log('[TTPQ] Photoshop chưa tắt, dừng việc khởi động lại.');
+      await writePluginState({ state: state.installed ? 'installed' : 'waiting', version: state.version, pid: state.pid, early: state.early });
+    }
+    return;
+  }
+  const photoshop = await currentPhotoshop();
+  if (photoshop) {
+    if (!photoshop.pid || photoshop.pid === state.pid) return;
+    // The Photoshop we knew has quit, and another one is open already.
+    const missed = Boolean(state.pid) && !state.early && !state.installed;
+    const early = state.early || (missed && await installEarly(state.version));
+    if (missed) console.log('[TTPQ] Photoshop mở lại trước khi kịp cài plugin ' + state.version + '.');
+    await writePluginState({ state: state.installed ? 'installed' : 'waiting', version: state.version, pid: photoshop.pid,
+      early, missed: missed || state.missed });
+    return;
+  }
+  console.log('[TTPQ] Photoshop đã tắt, đang xử lý plugin ' + state.version + '…');
+  try {
+    if (state.installed) {
+      await writePluginState({ state: 'installed', version: state.version });
+    } else {
+      const result = await finishInstall({ version: state.version, early: state.early });
+      if (!restarting && !result.ready) {
+        system.notify(!result.pluginInstalled ? 'Chưa cài được plugin ' + state.version + '. Mở Photoshop và xem hướng dẫn trong panel.'
+          : result.reopened ? 'Plugin ' + state.version + ' cài xong sau khi Photoshop đã mở. Khởi động lại Photoshop một lần nữa.'
+            : 'Đã cài plugin ' + state.version + '. Có thể mở lại Photoshop.').catch(() => {});
+      }
+    }
+  } finally {
+    // Reopen even when the install failed: we are the ones who closed it.
+    if (restarting) {
+      await system.openPhotoshop(state.app).catch(error => {
+        console.log('[TTPQ] Không mở lại được Photoshop: ' + error.message);
+        return system.notify('Đã xử lý xong plugin. Mở lại Photoshop để tiếp tục.').catch(() => {});
+      });
+    }
+  }
+}
+
 export function startPluginWatcher() {
   if (watcher) return;
-  watcher = setInterval(async () => {
-    if (watcher.busy) return;
-    watcher.busy = true;
-    try {
-      const state = await readPluginState();
-      if (state?.state !== 'waiting') {
-        clearInterval(watcher);
-        watcher = null;
-        return;
-      }
-      if (await photoshopRunning()) return;
-      console.log('[TTPQ] Photoshop đã tắt, đang cài plugin ' + state.version + '…');
-      await writePluginState({ state: 'installing', version: state.version });
-      const result = await installCcx(ccxCopy, state.version);
-      await writePluginState({ state: result.pluginInstalled ? 'installed' : 'failed', version: state.version, manualCcx: result.manualCcx, error: result.problem });
-      console.log('[TTPQ] ' + (result.pluginInstalled ? 'Đã cài plugin ' + state.version + '. Mở lại Photoshop.' : 'Chưa cài được plugin; file .ccx ở ' + result.manualCcx));
-    } catch (error) {
-      console.error(error);
-    } finally {
-      if (watcher) watcher.busy = false;
-    }
-  }, 4000);
+  watcher = setInterval(() => {
+    if (checking) return;
+    checking = true;
+    checkPhotoshop().catch(console.error).finally(() => { checking = false; });
+  }, 1000);
   watcher.unref?.();
 }
 
 // Panel "Cài lại plugin": install the plugin that matches this Connector.
 export async function pluginInstall(signal) {
   const version = await productVersion();
-  if (!await installInfo() || !await exists(ccxCopy)) {
+  if (!system.install && (!await installInfo() || !await exists(ccxCopy))) {
     throw new Error('Connector này không có sẵn file plugin. Tải bộ cài mới nhất và chạy lại.');
   }
   return { version, ...await installPluginWhenClosed(version, signal) };
 }
 
+// Panel "Khởi động lại Photoshop": quit it, install the plugin if needed, open it again.
+// Replies first; the panel closes together with Photoshop.
+export async function photoshopRestart() {
+  const version = await productVersion();
+  if (!system.install && (!await installInfo() || !await exists(ccxCopy))) {
+    throw new Error('Connector này không có sẵn file plugin. Tải bộ cài mới nhất và chạy lại.');
+  }
+  if (installing) throw new Error('Đang cài plugin. Thử lại sau vài giây.');
+  const photoshop = await system.findPhotoshop();
+  if (!photoshop) throw new Error('Không thấy Photoshop đang chạy.');
+  const app = await system.photoshopApp(photoshop);
+  const before = await readPluginState();
+  const same = before?.version === version;
+  await writePluginState({ state: 'restarting', version, pid: photoshop.pid, app, requestedAt: Date.now(),
+    early: same && Boolean(before.early), installed: same && (before.state === 'installed' || Boolean(before.installed)) });
+  startPluginWatcher();
+  setTimeout(() => {
+    system.quitPhotoshop(photoshop.pid).catch(async error => {
+      console.log('[TTPQ] Không yêu cầu tắt được Photoshop: ' + error.message);
+      const state = await readPluginState();
+      // Still reopens it if the user quits by hand soon.
+      if (state?.state === 'restarting') await writePluginState({ ...state, quitFailed: true });
+    }).catch(console.error);
+  }, 1500);
+  return { version, restarting: true };
+}
+
 export async function pluginState() {
-  const state = await readPluginState();
-  if (state?.state === 'waiting') startPluginWatcher();
+  let state = await readPluginState();
+  if (state?.state === 'installing' && !installing) { // the Connector stopped halfway
+    state = { state: 'waiting', version: state.version, early: state.early };
+    await writePluginState(state);
+  }
+  if (state?.state === 'waiting' || state?.state === 'restarting') startPluginWatcher();
   return state;
 }
 
@@ -365,7 +471,7 @@ export async function appUpdate(directory, signal) {
     await backupCurrent();
     for (const name of await payloadFiles(payload)) await copyFile(join(payload, name), join(appDir, name));
     await copyFile(ccx, ccxCopy);
-    const plugin = await installPluginWhenClosed(latest.version, signal);
+    const plugin = await installPluginWhenClosed(latest.version, signal, true);
     console.log('[TTPQ] Đã cập nhật ' + current + ' → ' + latest.version + '.');
     await writeMarker(directory, 'restarting');
     return { ok: true, version: latest.version, previous: current, ...plugin, restart: true };
@@ -394,7 +500,7 @@ export async function appRollback(directory, signal) {
   } finally {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
   }
-  const plugin = await installPluginWhenClosed(previous, signal);
+  const plugin = await installPluginWhenClosed(previous, signal, true);
   console.log('[TTPQ] Quay lại ' + current + ' → ' + previous + '.');
   await writeMarker(directory, 'restarting');
   return { ok: true, version: previous, previous: current, ...plugin, restart: true };

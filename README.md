@@ -175,6 +175,15 @@ cân nhẹ màu theo dải biên và làm mềm về phía trong mask, không m�
 vùng chỉnh. Có thể tắt khi cần mép cứng hoặc muốn giữ nguyên màu GPT
 trả về. Model vẫn có thể thay đổi hình học bên trong mask.
 
+## Cập nhật plugin khi Photoshop đang mở
+
+Photoshop chỉ nạp plugin lúc khởi động. Sau khi cập nhật, panel hiện nút
+**Khởi động lại Photoshop**: Connector (`photoshop.mjs`, `updater.mjs`) gửi lệnh
+Quit như trong menu, chờ Photoshop tắt (tối đa 3 phút), cài plugin rồi mở lại.
+macOS còn cài thử ngay khi Photoshop đang mở và kiểm tra lại lúc tắt. Nếu người
+dùng tự tắt, Connector cài rồi gửi thông báo hệ điều hành. Trạng thái nằm trong
+`plugin-install.json` ở thư mục kết nối.
+
 ## Tab Công cụ và Codex · Photoshop
 
 Tab **Công cụ** gom các tool thuần Photoshop (không gọi Codex): chuyển sang RGB
