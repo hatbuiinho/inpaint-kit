@@ -76,7 +76,7 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
 
 async function call(payload, session, hooks) {
   const target = session ?? await findSession();
@@ -119,7 +119,7 @@ async function call(payload, session, hooks) {
     const ready = await job.createFile('ready');
     queued = true;
     await ready.write('ready');
-    if (payload.type !== 'status' && payload.type !== 'codex-info') {
+    if (!['status', 'codex-info', 'antigravity-info', 'antigravity-login'].includes(payload.type)) {
       activeJob = job;
       cancelRequested = false;
       if (payload.type === 'image') setStage('Đang chờ Connector nhận việc…');
@@ -135,6 +135,7 @@ async function call(payload, session, hooks) {
         if (result.error) {
           const error = new Error(result.error);
           error.needsLogin = result.needsLogin === true;
+          error.needsGoogleLogin = result.needsGoogleLogin === true;
           throw error;
         }
         if (result.image) {
@@ -148,8 +149,8 @@ async function call(payload, session, hooks) {
       if (payload.type === 'image' && !cancelRequested) {
         const names = new Set(files.map(file => file.name));
         const stage = names.has('delivering') ? 'Đang chuẩn bị trả ảnh…'
-          : names.has('submitted') ? 'GPT Image đang vẽ · thường khoảng ' + clock(expectedImageMs)
-          : names.has('connecting') ? 'Đang kết nối Codex…' : '';
+          : names.has('submitted') ? providerName() + ' đang vẽ · thường khoảng ' + clock(expectedImageMs())
+          : names.has('connecting') ? (useAntigravity() ? 'Đang kết nối Antigravity…' : 'Đang kết nối Codex…') : '';
         if (stage) setStage(stage);
       }
       await new Promise(resolve => setTimeout(resolve, 350));
@@ -548,7 +549,7 @@ async function importGeneration(file, { ratio, targetId, exactRatio }, context) 
     try {
       if (cropped) {
         const folder = await localFileSystem.getTemporaryFolder();
-        placementFile = await folder.createFile('place-' + file.name);
+        placementFile = await folder.createFile('place-' + file.name.replace(/\.[^.]+$/, '') + '.png');
         await result.saveAs.png(placementFile, {}, true);
       }
       const token = localFileSystem.createSessionToken(placementFile ?? file);
@@ -591,7 +592,10 @@ async function importGeneration(file, { ratio, targetId, exactRatio }, context) 
 
 async function importImage(bytes, selection, generation) {
   const folder = await localFileSystem.getTemporaryFolder();
-  const file = await folder.createFile('inpaintkit-' + Date.now() + '.png');
+  // Nano Banana returns JPEG; Photoshop picks the reader from the extension.
+  const head = new Uint8Array(bytes, 0, 2);
+  const extension = head[0] === 0xff && head[1] === 0xd8 ? '.jpg' : '.png';
+  const file = await folder.createFile('inpaintkit-' + Date.now() + extension);
   try {
     await file.write(bytes, { format: formats.binary });
     return await core.executeAsModal(async context => {
@@ -692,7 +696,7 @@ async function run(action) {
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
     'cmyk-profile', 'cmyk-intent', 'swap-mode', 'swap-profile', 'swap-add-file', 'swap-add-layer', 'swap-action', 'fill-action'].map(byId)
-    .concat(variantButtons);
+    .concat(variantButtons, providerButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
   syncReferenceControls();
@@ -713,6 +717,7 @@ async function run(action) {
     syncReferenceControls();
     renderAccount();
     renderCodex();
+    renderAntigravity();
     renderVersion();
   }
 }
@@ -724,6 +729,11 @@ function errorAction(error) {
     if (account) account.auth = null;
     updateHeader();
     return { text, action: { label: 'Đăng nhập lại', onClick: () => startLogin('browser') } };
+  }
+  if (error?.needsGoogleLogin) {
+    if (antigravity) antigravity.signedIn = false;
+    updateHeader();
+    return { text, action: { label: 'Đăng nhập Google', onClick: startGoogleLogin } };
   }
   if (error?.connectorMissing) {
     return { text, action: bridge ? { label: 'Mở Connector', onClick: openConnector } : { label: 'Kết nối', onClick: chooseConnectionFolder } };
@@ -784,7 +794,10 @@ async function groupVariants(documentId, layerIds) {
 
 // GPT Image usually returns one image in about 75 s; the bar follows that estimate and holds at 99%
 // until the job really finishes.
-const expectedImageMs = 75000;
+// Nano Banana through Antigravity took 30-50 s in testing.
+function expectedImageMs() {
+  return useAntigravity() ? 50000 : 75000;
+}
 
 function clock(ms) {
   const seconds = Math.round(ms / 1000);
@@ -798,7 +811,7 @@ function startProgress(images, startedAt) {
   let imageStart = null;
   let percent = 0;
   const render = () => {
-    const share = imageStart === null ? 0 : Math.min(1, (Date.now() - imageStart) / expectedImageMs);
+    const share = imageStart === null ? 0 : Math.min(1, (Date.now() - imageStart) / expectedImageMs());
     percent = Math.max(percent, Math.min(99, Math.floor((done + share) / images * 100)));
     bar.setAttribute('value', String(percent));
     bar.value = percent;
@@ -881,7 +894,7 @@ async function createImage(edit) {
       const prompt = stylePresets.compose(instruction, selectedPreset) + profileBindings;
       setStage('Đang gửi yêu cầu đến Connector…');
       progress.beginImage(0);
-      const bytes = await call({ type: 'image', prompt, aspectRatio: generation.ratio ?? undefined, model: modelId || null, effort: effort || null });
+      const bytes = await call({ type: 'image', prompt, aspectRatio: generation.ratio ?? undefined, ...providerSettings() });
       if (cancelRequested) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
       setStage('Đang nhập ảnh vào Photoshop…');
       const message = await importImage(bytes, null, generation);
@@ -932,7 +945,7 @@ async function createImage(edit) {
       let bytes;
       const callStart = Date.now();
       try {
-        bytes = await call({ type: 'image', ...payload, model: modelId || null, effort: effort || null });
+        bytes = await call({ type: 'image', ...payload, ...providerSettings() });
         timing.model += Date.now() - callStart;
       } catch (error) {
         if (!layerIds.length) throw error;
@@ -970,7 +983,7 @@ async function createImage(edit) {
     const headline = layerIds.length > 1 ? 'Đã thêm ' + layerIds.length + ' biến thể vào group.' : 'Đã thêm layer có mask.';
     return {
       text: '✓ Xong sau ' + clock(total) + ' · ' + headline + (stopped ? ' ⚠ Có biến thể lỗi.' : ''),
-      details: message + stopped + '\n⏱ Đọc vùng chọn ' + seconds(timing.capture) + ' · GPT Image ' + seconds(timing.model) +
+      details: message + stopped + '\n⏱ Đọc vùng chọn ' + seconds(timing.capture) + ' · ' + providerName() + ' ' + seconds(timing.model) +
         (layerIds.length > 1 ? ' (' + layerIds.length + ' lượt)' : '') + ' · Khớp màu và ghép ' + seconds(timing.import) +
         '\nVùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' + Math.round(context * 100) +
         '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px',
@@ -1636,6 +1649,11 @@ function segmentedControl(group, choices, selected, onSelect, { check = true } =
 
 function updateConfigSummary() {
   const model = models.find(item => item.id === modelId);
+  if (useAntigravity()) {
+    byId('config-summary').textContent = 'Nano Banana 3 · Antigravity · Cài đặt ›';
+    byId('config-summary').setAttribute('title', 'Nano Banana 3 qua Antigravity CLI');
+    return;
+  }
   const summary = (model?.label || model?.id || 'Model mặc định') + ' · ' + (effortLabel(effort) || 'Auto');
   byId('config-summary').textContent = summary + ' · Cài đặt ›';
   byId('config-summary').setAttribute('title', summary);
@@ -1797,6 +1815,7 @@ function setMode(edit, tools = false) {
   updatePromptComposer();
   byId('context-card').hidden = !edit;
   byId('variant-row').hidden = !edit;
+  byId('provider-row').hidden = tools || !account?.antigravity;
   byId('selection-actions').hidden = !edit;
   byId('generation-controls').hidden = edit || tools;
   byId('tools-view').hidden = !tools;
@@ -1820,23 +1839,30 @@ let connectorState = 'searching';
 
 function applyStatus(reply, session) {
   const { auth, models: catalog, maxReferences: limit, imageGuidance: guidance } = reply;
-  imageGuidance = auth === 'chatgpt' && guidance === true;
+  // Not tied to the ChatGPT sign-in: Nano Banana works without it.
+  imageGuidance = guidance === true;
   loadModels(catalog);
-  maxReferences = auth === 'chatgpt' ? (limit ?? 0) : 0;
+  maxReferences = limit ?? 0;
   account = {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
     pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent),
+    antigravity: Boolean(reply.antigravity),
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
   checkedSession = session.name;
-  connectedSession = auth === 'chatgpt' ? session.name : undefined;
+  connectedSession = session.name;
+  renderProvider();
+  renderVariantButtons();
+  updateConfigSummary();
+  updateSubmitLabel();
   renderReferences();
   updateHeader();
   renderAccount();
   renderCodex();
+  renderAntigravity();
   renderVersion();
 }
 
@@ -1855,6 +1881,7 @@ async function checkConnection(session) {
       ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
       : '';
   }
+  if (useAntigravity()) return '';
   return accountTools
     ? { text: 'Chưa đăng nhập ChatGPT.', action: { label: 'Đăng nhập', onClick: () => startLogin('browser') } }
     : 'Connector bản cũ chưa hỗ trợ đăng nhập trong panel. Cập nhật Connector, hoặc chạy probe.mjs login.';
@@ -1868,12 +1895,18 @@ function planLabel(plan) {
 function updateHeader() {
   const label = byId('connection');
   const action = byId('connect');
-  const signedIn = account?.auth === 'chatgpt';
+  const google = useAntigravity();
+  const signedIn = google ? antigravity?.signedIn !== false : account?.auth === 'chatgpt';
   let text;
   let next = '';
-  if (connectorState === 'searching') text = 'GPT Image · Đang tìm Connector…';
-  else if (connectorState === 'no-folder') { text = 'GPT Image · Chưa tìm thấy Connector'; next = 'Kết nối'; }
-  else if (connectorState === 'no-session') { text = 'GPT Image · Connector chưa chạy'; next = 'Mở Connector'; }
+  if (connectorState === 'searching') text = providerName() + ' · Đang tìm Connector…';
+  else if (connectorState === 'no-folder') { text = providerName() + ' · Chưa tìm thấy Connector'; next = 'Kết nối'; }
+  else if (connectorState === 'no-session') { text = providerName() + ' · Connector chưa chạy'; next = 'Mở Connector'; }
+  else if (google) {
+    text = 'Nano Banana 3 · ' + (!antigravity ? 'Antigravity' : !antigravity.installed ? 'Chưa cài Antigravity CLI'
+      : signedIn ? 'Tài khoản Google' : 'Chưa đăng nhập Google');
+    if (antigravity?.installed && !signedIn) next = 'Đăng nhập';
+  }
   else if (!signedIn) { text = 'GPT Image · Chưa đăng nhập'; next = accountTools ? 'Đăng nhập' : ''; }
   else text = 'GPT Image · ' + planLabel(account.plan);
   label.textContent = text;
@@ -1881,6 +1914,105 @@ function updateHeader() {
   action.textContent = next;
   action.hidden = !next;
   action.style.display = next ? '' : 'none';
+}
+
+// ---- Image provider: GPT Image through Codex, or Nano Banana through the Antigravity CLI ----
+const antigravityGuide = 'https://antigravity.google/docs';
+
+function useAntigravity() {
+  return imageProvider === 'antigravity' && account?.antigravity !== false;
+}
+
+function providerName() {
+  return useAntigravity() ? 'Nano Banana 3' : 'GPT Image';
+}
+
+function providerSettings() {
+  return useAntigravity() ? { provider: 'antigravity' } : { model: modelId || null, effort: effort || null };
+}
+
+function renderProvider() {
+  byId('provider-row').hidden = toolsMode || !account?.antigravity;
+  providerButtons = segmentedControl(byId('provider-buttons'), [
+    { id: 'codex', label: 'GPT Image', title: 'Dùng tài khoản ChatGPT qua Codex' },
+    { id: 'antigravity', label: 'Nano Banana 3', title: 'Dùng tài khoản Google qua Antigravity CLI · ảnh khoảng 1K' },
+  ], useAntigravity() ? 'antigravity' : 'codex', id => {
+    imageProvider = id;
+    localStorage.setItem('ttpq.image-provider', id);
+    updateHeader();
+    updateConfigSummary();
+    updateSubmitLabel();
+    renderVariantButtons();
+    if (useAntigravity() && !antigravity?.signedIn) loadAntigravity();
+  }, { check: false });
+}
+
+async function loadAntigravity() {
+  if (busy || !account?.antigravity) return;
+  await run(async () => {
+    antigravity = await call({ type: 'antigravity-info' }, await findSession());
+    updateHeader();
+    if (!useAntigravity()) return '';
+    if (!antigravity.installed) {
+      return { text: 'Chưa cài Antigravity CLI trên máy này.', action: { label: 'Xem cách cài', onClick: openAntigravityGuide } };
+    }
+    if (!antigravity.signedIn) {
+      return { text: antigravity.error || 'Chưa đăng nhập Google cho Nano Banana 3.', action: { label: 'Đăng nhập Google', onClick: startGoogleLogin } };
+    }
+    return '';
+  });
+}
+
+async function openAntigravityGuide() {
+  await run(async () => {
+    const failure = await shell.openExternal(antigravityGuide, 'Mở hướng dẫn cài Antigravity CLI trong trình duyệt');
+    if (failure) throw new Error('Không mở được trình duyệt. Truy cập ' + antigravityGuide);
+    return { text: 'Cài Antigravity CLI xong thì bấm Kiểm tra lại.', action: { label: 'Kiểm tra lại', onClick: loadAntigravity } };
+  });
+}
+
+async function startGoogleLogin() {
+  await run(async () => {
+    await call({ type: 'antigravity-login' }, await findSession());
+    return { text: 'Đã mở cửa sổ đăng nhập. Đăng nhập trong trình duyệt, chọn gói nếu cửa sổ lệnh hỏi, rồi bấm Kiểm tra lại.',
+      action: { label: 'Kiểm tra lại', onClick: loadAntigravity } };
+  });
+}
+
+function renderAntigravity() {
+  const card = byId('antigravity-card');
+  card.textContent = '';
+  card.hidden = !account?.antigravity || connectorState !== 'ready';
+  if (card.hidden) return;
+  card.appendChild(el('span', { class: 'card-title' }, 'Nano Banana 3 · Google'));
+  const actions = el('div', { class: 'card-actions' });
+  const check = cardButton(antigravity ? 'Kiểm tra lại' : 'Kiểm tra', loadAntigravity, { disabled: busy });
+  if (!antigravity) {
+    card.appendChild(el('span', { class: 'card-sub' }, 'Tạo ảnh bằng tài khoản Google cá nhân qua Antigravity CLI, không cần API key.'));
+    actions.appendChild(check);
+  } else if (!antigravity.installed) {
+    card.appendChild(el('span', { class: 'card-note warn' }, 'Chưa cài Antigravity CLI (agy) trên máy này.'));
+    actions.appendChild(cardButton('Xem cách cài', openAntigravityGuide, { cta: true, disabled: busy }));
+    actions.appendChild(check);
+  } else {
+    card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Antigravity CLI'),
+      el('span', { class: 'kv-value' }, antigravity.version || 'không rõ')));
+    card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Tài khoản Google'),
+      el('span', { class: 'kv-value' }, antigravity.signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập')));
+    if (antigravity.error) card.appendChild(el('span', { class: 'card-note error' }, antigravity.error));
+    for (const limit of antigravity.signedIn ? antigravity.limits ?? [] : []) {
+      if (!Number.isFinite(limit.remaining)) continue;
+      card.appendChild(el('div', { class: 'kv' },
+        el('span', { class: 'kv-key' }, limit.window === '5h' ? 'Hạn mức 5 giờ' : limit.window === 'weekly' ? 'Hạn mức tuần' : limit.window),
+        el('span', { class: 'kv-value' }, 'còn ' + Math.round(limit.remaining * 100) + '%' +
+          (limit.resetsAt ? ' · đặt lại ' + formatReset(limit.resetsAt) : ''))));
+    }
+    if (!antigravity.signedIn) actions.appendChild(cardButton('Đăng nhập Google', startGoogleLogin, { cta: true, disabled: busy }));
+    actions.appendChild(check);
+    if (antigravity.signedIn) actions.appendChild(cardButton('Đổi tài khoản', startGoogleLogin, { disabled: busy }));
+    card.appendChild(el('span', { class: 'card-note' }, 'Google có thể giới hạn riêng số lượt tạo ảnh mà không hiện trong hạn mức ở trên.'));
+  }
+  card.appendChild(actions);
 }
 
 async function useConnectionFolder(folder) {
@@ -1979,6 +2111,7 @@ async function openConnector() {
 }
 
 function connectAction() {
+  if (connectorState === 'ready' && useAntigravity()) return startGoogleLogin();
   if (connectorState === 'no-folder') return chooseConnectionFolder();
   if (connectorState === 'no-session') return openConnector();
   return startLogin('browser');
@@ -3161,6 +3294,9 @@ byId('swap-add-layer').addEventListener('click', () => run(pickSwapLayer));
 byId('swap-mode').addEventListener('change', updateSwapHint);
 let variantChoice = 1;
 let variantButtons = [];
+let providerButtons = [];
+let imageProvider = localStorage.getItem('ttpq.image-provider') === 'antigravity' ? 'antigravity' : 'codex';
+let antigravity = null;
 
 function updatePromptComposer() {
   const swap = activeSelectionAction === 'swap';
@@ -3209,12 +3345,12 @@ function updateSubmitLabel() {
   }
   const base = editMode ? selectionActionLabels[activeSelectionAction] : 'Tạo ảnh mới';
   byId('submit').textContent = editMode && variantChoice > 1 ? base + ' ×' + variantChoice : base;
-  byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs * (editMode ? variantChoice : 1));
+  byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs() * (editMode ? variantChoice : 1));
 }
 
 function renderVariantButtons() {
   variantButtons = segmentedControl(byId('variant-buttons'), [1, 2, 3, 4].map(count => ({
-    id: count, label: String(count), title: count === 1 ? '1 ảnh' : count + ' ảnh · ' + count + ' lượt GPT Image',
+    id: count, label: String(count), title: count === 1 ? '1 ảnh' : count + ' ảnh · ' + count + ' lượt ' + providerName(),
   })), variantChoice, count => {
     variantChoice = count;
     updateSubmitLabel();
@@ -3253,6 +3389,7 @@ function setupPromptGrip() {
 }
 
 renderVariantButtons();
+renderProvider();
 setupPromptGrip();
 renderPresets();
 renderEfforts('');
@@ -3305,6 +3442,6 @@ run(async () => {
     }
     throw error;
   }
-}).then(() => loadAppInfo(false, true));
+}).then(() => useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
 setInterval(refreshConnection, 15_000);
 setInterval(refreshSelectionSize, 350);

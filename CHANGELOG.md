@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.8.0
+- Thêm Nano Banana 3 qua tài khoản Google, không cần API key: chọn ở mục "Model ảnh" ngay trên nút chạy, dùng được cho Sửa vùng chọn, Generative fill, Đổi nhân vật và Tạo ảnh. Cần cài Antigravity CLI (agy) và đăng nhập Google trên máy. GPT Image vẫn là mặc định.
+- Cài đặt có thẻ "Nano Banana 3 · Google": đăng nhập, đổi tài khoản và xem hạn mức.
+- Ảnh từ Nano Banana 3 khoảng 1K; Google có thể giới hạn riêng số lượt tạo ảnh.
+
 ## 0.7.4
 - Đổi nhân vật: danh sách Profile đích hiện sẵn ảnh trong thư mục profile và tự gắn ảnh bạn chọn, không cần gõ @. Thêm nút "Chọn ảnh…" (lấy từ máy) và "Từ layer đang chọn", kèm ảnh thu nhỏ của profile đang dùng.
 - Đổi sang profile khác thì ảnh cũ được thay; chuyển sang tác vụ khác thì ảnh profile tạm được gỡ để không bị gửi kèm.

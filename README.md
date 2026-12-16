@@ -175,6 +175,19 @@ cân nhẹ màu theo dải biên và làm mềm về phía trong mask, không m�
 vùng chỉnh. Có thể tắt khi cần mép cứng hoặc muốn giữ nguyên màu GPT
 trả về. Model vẫn có thể thay đổi hình học bên trong mask.
 
+## Nano Banana 3 qua tài khoản Google
+
+Ngay trên nút chạy có mục **Model ảnh** để chọn **GPT Image** hoặc **Nano Banana 3**. Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
+
+1. Cài Antigravity CLI theo hướng dẫn tại `antigravity.google`.
+2. Trong panel, mở **Cài đặt → Nano Banana 3 · Google → Đăng nhập Google**, hoặc chạy `agy login`.
+3. Bấm **Kiểm tra lại**, rồi chọn **Nano Banana 3** ở mục Model ảnh.
+
+- Connector chỉ gọi `agy` ở chế độ headless, không đọc hay lưu phiên đăng nhập Google. Mỗi lượt chạy chặn lệnh hệ thống, duyệt web và MCP; xong thì xóa phiên và ảnh tạm của lượt đó.
+- Antigravity tự chọn model ảnh và trả ảnh khoảng 1K, chưa chọn được 2K/4K. Google có thể giới hạn riêng số lượt tạo ảnh mà không hiện trong hạn mức.
+- Mỗi người dùng tài khoản của chính mình. Theo Google, Nano Banana 3 trong Antigravity dành cho tài khoản cá nhân.
+- **Công cụ** (Codex · Photoshop) vẫn dùng tài khoản ChatGPT.
+
 ## Cập nhật plugin khi Photoshop đang mở
 
 Photoshop chỉ nạp plugin lúc khởi động. Sau khi cập nhật, panel hiện nút

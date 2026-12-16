@@ -10,6 +10,7 @@ import {
 import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginInstall, pluginState } from './updater.mjs';
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
+import { antigravityImage, antigravityInfo, antigravityLogin } from './antigravity.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -65,6 +66,51 @@ async function stageReferences(directory, workspace, files) {
   return paths;
 }
 
+// Check the request and write its images into the workspace. Attachments are numbered
+// source, selection guide, references; both image providers receive them in that order.
+async function prepareImage(payload, directory, workspace) {
+  let source;
+  let prompt = 'Create a new standalone image from the description below. No Photoshop source image is attached in this mode. Do not ask for a source image; if the description mentions changing an object, depict the requested final appearance in a new image.\n\n' + payload.prompt;
+  if (payload.source) {
+    const bytes = Buffer.from(payload.source, 'base64');
+    if (bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw new Error('Ảnh đầu vào không phải JPEG.');
+    source = join(workspace, 'source.jpg');
+    await writeFile(source, bytes, { mode: 0o600 });
+    prompt = 'Edit attachment 1, the original Photoshop crop. Keep the exact framing, aspect ratio, object locations, colors, white balance, and lighting except as requested. ' + payload.prompt;
+    prompt += '\n\nFor a person or character replacement, use the original crop as the authority for pose, scale, and framing. If the original head is fully visible and the user has not asked to reframe, keep the entire replacement head, including hair and headwear, visible with clearance above it. Do not zoom in or enlarge the replacement to match a reference close-up. Keep the new silhouette inside the editable area without clipping anatomical features at its boundary. If larger hair or headwear would not fit, adapt its silhouette naturally rather than cutting it off. Do not invent body parts outside the framing of the original crop.';
+  }
+  const references = await stageReferences(directory, workspace, payload.references ?? []);
+  const roles = payload.referenceRoles;
+  if (roles !== undefined && (!Array.isArray(roles) || roles.length !== references.length ||
+      roles.some(role => !referenceRoleGuidance.has(role)))) {
+    throw new Error('Vai trò ảnh tham chiếu không hợp lệ.');
+  }
+  const ratio = payload.aspectRatio;
+  if (ratio !== undefined) {
+    if (source || !Array.isArray(ratio) || ratio.length !== 2 ||
+        ratio.some(value => !Number.isInteger(value) || value < 1 || value > 300000)) {
+      throw new Error('Tỉ lệ ảnh tạo không hợp lệ.');
+    }
+    prompt = `Target width-to-height ratio: ${ratio[0]}:${ratio[1]}. Compose for that ratio; if the image tool returns a different shape, leave enough space for a centered crop. Do not add bars or borders.\n\n` + prompt;
+  }
+  let guide;
+  if (payload.selectionGuide !== undefined) {
+    if (!source || typeof payload.selectionGuide !== 'string') throw new Error('Bản đồ vùng chọn không hợp lệ.');
+    const bytes = Buffer.from(payload.selectionGuide, 'base64');
+    if (bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw new Error('Bản đồ vùng chọn không phải JPEG.');
+    guide = join(workspace, 'selection-guide.jpg');
+    await writeFile(guide, bytes, { mode: 0o600 });
+    prompt = 'Attachment 1 is the original crop. Attachment 2 is a black-and-white location guide aligned to the crop: white identifies where to edit, black identifies what to preserve. Edit only the original crop. Never copy, overlay, or return the guide.\n\n' + prompt;
+  }
+  if (references.length) {
+    const offset = guide ? 2 : source ? 1 : 0;
+    const guidance = references.map((_, index) =>
+      `Reference ${index + 1} = attachment ${offset + index + 1}: ${referenceRoleGuidance.get(roles?.[index] ?? '')}.`);
+    prompt += '\n\nThese numbered images are visual references only. Do not edit or return a reference as the result.\n' + guidance.join('\n');
+  }
+  return { prompt, source, guide, references };
+}
+
 async function handle(directory, signal) {
   let workspace;
   let reply;
@@ -90,6 +136,8 @@ async function handle(directory, signal) {
     if (payload?.type === 'plugin-install') { reply = await pluginInstall(signal); break job; }
     if (payload?.type === 'photoshop-restart') { reply = await photoshopRestart(); break job; }
     if (payload?.type === 'copy-image') { reply = await copyImage(payload, directory); break job; }
+    if (payload?.type === 'antigravity-info') { reply = await antigravityInfo(); break job; }
+    if (payload?.type === 'antigravity-login') { reply = await antigravityLogin(); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
@@ -102,6 +150,18 @@ async function handle(directory, signal) {
 
     workspace = await mkdtemp(join(tmpdir(), 'inpaintkit-job-'));
     if (!status) await writeFile(join(directory, 'connecting'), '');
+    if (!status && payload.provider === 'antigravity') {
+      const { prompt, source, guide, references } = await prepareImage(payload, directory, workspace);
+      const image = await antigravityImage({
+        workspace, prompt, images: [source, guide, ...references].filter(Boolean), ratio: payload.aspectRatio ?? [1, 1], signal,
+        onStarted: () => { void writeFile(join(directory, 'submitted'), '').catch(() => {}); },
+      });
+      signal.throwIfAborted();
+      await writeFile(join(directory, 'delivering'), '');
+      await writeFile(join(directory, 'result.png'), image, { mode: 0o600 });
+      reply = { image: true };
+      break job;
+    }
     reply = await withCodex(workspace, async ({ request, imageTurn }) => {
       const { account } = await request('account/read', { refreshToken: false });
       if (status) return statusReply(request, account);
@@ -121,45 +181,7 @@ async function handle(directory, signal) {
         throw new Error('Chọn model trước khi đặt effort.');
       }
 
-      let source;
-      let prompt = 'Create a new standalone image from the description below. No Photoshop source image is attached in this mode. Do not ask for a source image; if the description mentions changing an object, depict the requested final appearance in a new image.\n\n' + payload.prompt;
-      if (payload.source) {
-        const bytes = Buffer.from(payload.source, 'base64');
-        if (bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw new Error('Ảnh đầu vào không phải JPEG.');
-        source = join(workspace, 'source.jpg');
-        await writeFile(source, bytes, { mode: 0o600 });
-        prompt = 'Edit attachment 1, the original Photoshop crop. Keep the exact framing, aspect ratio, object locations, colors, white balance, and lighting except as requested. ' + payload.prompt;
-        prompt += '\n\nFor a person or character replacement, use the original crop as the authority for pose, scale, and framing. If the original head is fully visible and the user has not asked to reframe, keep the entire replacement head, including hair and headwear, visible with clearance above it. Do not zoom in or enlarge the replacement to match a reference close-up. Keep the new silhouette inside the editable area without clipping anatomical features at its boundary. If larger hair or headwear would not fit, adapt its silhouette naturally rather than cutting it off. Do not invent body parts outside the framing of the original crop.';
-      }
-      const references = await stageReferences(directory, workspace, payload.references ?? []);
-      const roles = payload.referenceRoles;
-      if (roles !== undefined && (!Array.isArray(roles) || roles.length !== references.length ||
-          roles.some(role => !referenceRoleGuidance.has(role)))) {
-        throw new Error('Vai trò ảnh tham chiếu không hợp lệ.');
-      }
-      const ratio = payload.aspectRatio;
-      if (ratio !== undefined) {
-        if (source || !Array.isArray(ratio) || ratio.length !== 2 ||
-            ratio.some(value => !Number.isInteger(value) || value < 1 || value > 300000)) {
-          throw new Error('Tỉ lệ ảnh tạo không hợp lệ.');
-        }
-        prompt = `Target width-to-height ratio: ${ratio[0]}:${ratio[1]}. Compose for that ratio; if the image tool returns a different shape, leave enough space for a centered crop. Do not add bars or borders.\n\n` + prompt;
-      }
-      let guide;
-      if (payload.selectionGuide !== undefined) {
-        if (!source || typeof payload.selectionGuide !== 'string') throw new Error('Bản đồ vùng chọn không hợp lệ.');
-        const bytes = Buffer.from(payload.selectionGuide, 'base64');
-        if (bytes.subarray(0, 3).toString('hex') !== 'ffd8ff') throw new Error('Bản đồ vùng chọn không phải JPEG.');
-        guide = join(workspace, 'selection-guide.jpg');
-        await writeFile(guide, bytes, { mode: 0o600 });
-        prompt = 'Attachment 1 is the original crop. Attachment 2 is a black-and-white location guide aligned to the crop: white identifies where to edit, black identifies what to preserve. Edit only the original crop. Never copy, overlay, or return the guide.\n\n' + prompt;
-      }
-      if (references.length) {
-        const offset = guide ? 2 : source ? 1 : 0;
-        const guidance = references.map((_, index) =>
-          `Reference ${index + 1} = attachment ${offset + index + 1}: ${referenceRoleGuidance.get(roles?.[index] ?? '')}.`);
-        prompt += '\n\nThese numbered images are visual references only. Do not edit or return a reference as the result.\n' + guidance.join('\n');
-      }
+      const { prompt, source, guide, references } = await prepareImage(payload, directory, workspace);
       const threadId = await newThread(request, workspace);
       const output = await imageTurn(threadId, prompt, 'result.png', source,
         () => writeFile(join(directory, 'submitted'), ''), settings, guide ? [guide, ...references] : references);
@@ -171,7 +193,7 @@ async function handle(directory, signal) {
     }, signal);
     }
   } catch (error) {
-    reply = { error: error.message, needsLogin: isAuthError(error) };
+    reply = { error: error.message, needsLogin: !error.needsGoogleLogin && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true };
   } finally {
     if (workspace) await rm(workspace, { recursive: true, force: true }).catch(console.error);
   }
@@ -235,6 +257,7 @@ async function statusReply(request, account) {
     photoshopRestart: true,
     clipboard: true,
     photoshopAgent: true,
+    antigravity: true,
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
     imageGuidance: true,

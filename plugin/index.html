@@ -52,7 +52,7 @@
     #mode-note { font-size: 11px; color: #a9adb8; }
     #reference-note:empty, #preset-note:empty, #status:empty { display: none; }
     #status { display: block; max-height: 54px; overflow-y: auto; }
-    #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
+    #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #provider-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
     #submit { width: 100%; }
     #job-state { display: flex; flex-direction: column; padding: 7px 9px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
     #job-title { flex: 1; min-width: 0; font-weight: 600; }
@@ -80,8 +80,8 @@
     #prompt-grip:hover { background: #4a4c55; }
     #recent-prompts { margin-bottom: 2px; }
     .recent-chip { max-width: 100%; margin: 0 4px 4px 0; font-size: 11px; }
-    #variant-row { margin: 2px 0 6px; }
-    #variant-row .field-label { margin: 0 8px 0 0; }
+    #variant-row, #provider-row { margin: 2px 0 6px; }
+    #variant-row .field-label, #provider-row .field-label { margin: 0 8px 0 0; }
     #variant-estimate { flex-shrink: 0; font-size: 11px; color: #a9adb8; font-variant-numeric: tabular-nums; }
     #job-phase { display: block; margin-top: 3px; font-size: 11px; color: #c3c6d0; }
     #job-phase:empty { display: none; }
@@ -316,6 +316,7 @@
         <sp-action-button id="settings-back" quiet>← Quay lại</sp-action-button>
       </div>
       <div id="account-card" class="section" aria-live="polite"></div>
+      <div id="antigravity-card" class="section" aria-live="polite" hidden></div>
       <div id="codex-card" class="section" aria-live="polite"></div>
       <div id="version-card" class="section" aria-live="polite"></div>
       <div id="model-card" class="section">
@@ -446,6 +447,10 @@
     <textarea id="prompt" maxlength="2400" placeholder="Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt"></textarea>
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
     <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>
+    <div id="provider-row" class="row" hidden>
+      <span class="field-label" id="provider-label">Model ảnh</span>
+      <div id="provider-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="provider-label"></div>
+    </div>
     <div id="variant-row" class="row">
       <span class="field-label" id="variant-label">Biến thể</span>
       <div id="variant-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="variant-label"></div>
