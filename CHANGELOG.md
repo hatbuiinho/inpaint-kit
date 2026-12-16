@@ -1,5 +1,9 @@
 # Thay đổi
 
+## 0.8.3
+- macOS: sửa lỗi Connector đã lên bản mới nhưng Photoshop vẫn nạp plugin cũ dù khởi động lại nhiều lần. Connector giờ gỡ các bản đăng ký thừa sau mỗi lần cài và mỗi khi panel kết nối.
+- Máy đang bị kẹt: cập nhật, đợi panel kết nối lại rồi khởi động lại Photoshop một lần.
+
 ## 0.8.2
 - GPT Image trả ảnh nhanh hơn, khoảng 6–7 giây mỗi lượt trong thử nghiệm: nhận ảnh ngay khi vẽ xong và bỏ bước chuẩn bị thừa của Codex.
 - Effort "Auto" giờ dùng mức low nếu model có mức này. Mức bạn tự chọn vẫn được giữ nguyên; chuyển sang Auto hoặc low để có ảnh nhanh nhất.

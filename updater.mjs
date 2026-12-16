@@ -143,6 +143,7 @@ async function upiaPath() {
 
 const pluginStatePath = join(root, 'plugin-install.json');
 const pluginName = 'TTPQ AI Studio';
+const pluginId = 'com.inpaintkit.chatgpt';
 
 async function readPluginState() {
   try {
@@ -168,6 +169,41 @@ async function listedVersions(upia) {
   } catch {
     return [];
   }
+}
+
+// macOS: installing while Photoshop is open can leave the old version registered next to the new
+// one, and Photoshop then keeps loading the old one after every restart. Photoshop reads this list
+// only when it starts, so the old entries can be dropped at any time. Their folders stay, because
+// Adobe's installer keeps its own record of them. Touches this plugin's entries only.
+export async function dropOldRegistrations(version) {
+  if (process.platform !== 'darwin') return [];
+  const uxp = join(homedir(), 'Library', 'Application Support', 'Adobe', 'UXP');
+  const lists = join(uxp, 'PluginsInfo', 'v1');
+  const ours = entry => entry?.pluginId === pluginId && entry.type === 'uxp';
+  const dropped = new Set();
+  for (const name of (await readdir(lists).catch(() => [])).filter(file => file.endsWith('.json'))) {
+    const path = join(lists, name);
+    const list = JSON.parse(await readFile(path, 'utf8'));
+    if (!Array.isArray(list?.plugins)) continue;
+    // Reinstalling the same version can list it twice, so exactly one entry stays.
+    const current = list.plugins.findLast(entry => ours(entry) && entry.versionString === version);
+    if (!current) continue;
+    const keep = list.plugins.filter(entry => !ours(entry) || entry === current);
+    if (keep.length === list.plugins.length) continue;
+    for (const entry of list.plugins) if (!keep.includes(entry)) dropped.add(entry.versionString);
+    const temporary = path + '.ttpq-tmp';
+    await writeFile(temporary, JSON.stringify({ ...list, plugins: keep }), { mode: (await stat(path)).mode & 0o777 });
+    await rename(temporary, path);
+  }
+  if (dropped.size) console.log('[TTPQ] Đã gỡ đăng ký plugin thừa ' + [...dropped].join(', ') + ', giữ ' + version + '.');
+  return [...dropped];
+}
+
+// Never worth failing an install or a status reply over.
+async function tidyRegistrations(version) {
+  if (system.install) return;
+  await dropOldRegistrations(version)
+    .catch(error => console.log('[TTPQ] Không gỡ được đăng ký plugin cũ: ' + error.message));
 }
 
 // Install the plugin through Adobe's installer and check the version it reports. When that
@@ -213,6 +249,7 @@ async function installCcx(path, version, signal) {
   } else if (upia) {
     try {
       await run(upia, [process.platform === 'darwin' ? '--install' : '/install', path], signal, 180_000);
+      await tidyRegistrations(version);
       const listed = await listedVersions(upia);
       if (!listed.length || listed.includes(version)) return { pluginInstalled: true, manualCcx: null };
       problem = 'Adobe vẫn báo plugin ' + listed.join(', ') + ' sau khi cài ' + version + '.';
@@ -270,6 +307,7 @@ async function installEarly(version, signal) {
       const upia = await upiaPath();
       if (!upia) return false;
       await run(upia, ['--install', ccxCopy], signal, 180_000);
+      await tidyRegistrations(version);
     }
     return await verified(version);
   } catch (error) {
@@ -286,6 +324,7 @@ async function finishInstall(state, signal) {
   try {
     await writePluginState({ ...state, state: 'installing' });
     const ready = state.early && await verified(version);
+    if (ready) await tidyRegistrations(version);
     const result = ready ? { pluginInstalled: true, manualCcx: null } : await installCcx(ccxCopy, version, signal);
     const reopened = !ready && Boolean(await currentPhotoshop());
     await writePluginState({ state: result.pluginInstalled ? 'installed' : 'failed', version,
@@ -348,6 +387,7 @@ async function checkPhotoshop() {
   console.log('[TTPQ] Photoshop đã tắt, đang xử lý plugin ' + state.version + '…');
   try {
     if (state.installed) {
+      await tidyRegistrations(state.version);
       await writePluginState({ state: 'installed', version: state.version });
     } else {
       const result = await finishInstall({ version: state.version, early: state.early });
@@ -420,6 +460,8 @@ export async function pluginState() {
     state = { state: 'waiting', version: state.version, early: state.early };
     await writePluginState(state);
   }
+  // Also repairs machines an older Connector left with two registered versions.
+  if (!installing) await tidyRegistrations(await productVersion());
   if (state?.state === 'waiting' || state?.state === 'restarting') startPluginWatcher();
   return state;
 }
