@@ -169,8 +169,8 @@ async function handle(directory, signal) {
       requireChatGPT(account);
 
       const settings = {};
+      const models = payload.effort == null || payload.model != null ? await listImageWorkflowModels(request) : [];
       if (payload.model != null) {
-        const models = await listImageWorkflowModels(request);
         const model = models.find(option => option.id === payload.model);
         if (!model) throw new Error('Model đã chọn không còn khả dụng. Hãy kết nối lại để cập nhật danh sách.');
         settings.model = model.id;
@@ -180,6 +180,11 @@ async function handle(directory, signal) {
         }
       } else if (payload.effort != null) {
         throw new Error('Chọn model trước khi đặt effort.');
+      }
+      // Auto: Codex only passes the request on to GPT Image, so more reasoning just adds waiting.
+      if (!settings.effort) {
+        const candidates = settings.model ? models.filter(option => option.id === settings.model) : models;
+        if (candidates.length && candidates.every(option => option.efforts.includes('low'))) settings.effort = 'low';
       }
 
       const { prompt, source, guide, references } = await prepareImage(payload, directory, workspace);

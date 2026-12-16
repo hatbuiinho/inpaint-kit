@@ -51,7 +51,8 @@ try {
     const original = await imageTurn(threadId,
       'Create a square studio photo of two identical matte white mugs on a gray table, side by side with space between them.', 'generated.png');
     console.log(original);
-    const edited = await imageTurn(threadId,
+    // imageTurn returns before the turn ends, so the edit needs its own thread.
+    const edited = await imageTurn(await newThread(request, workspace),
       'Edit the attached original: change only the left mug to cobalt blue. Keep the right mug white and preserve framing, lighting and all object positions.', 'edited.png', original);
     console.log(edited);
   });

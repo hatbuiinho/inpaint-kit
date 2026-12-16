@@ -1,5 +1,9 @@
 # Thay đổi
 
+## 0.8.2
+- GPT Image trả ảnh nhanh hơn, khoảng 6–7 giây mỗi lượt trong thử nghiệm: nhận ảnh ngay khi vẽ xong và bỏ bước chuẩn bị thừa của Codex.
+- Effort "Auto" giờ dùng mức low nếu model có mức này. Mức bạn tự chọn vẫn được giữ nguyên; chuyển sang Auto hoặc low để có ảnh nhanh nhất.
+
 ## 0.8.1
 - Nano Banana 3: thêm nút "Cài Antigravity CLI" khi máy chưa có. Connector chạy script cài chính thức của Google cho riêng người dùng đó (Windows và macOS), rồi mở bước đăng nhập Google.
 - Cài lỗi thì panel hiện lý do và lệnh để tự chạy.

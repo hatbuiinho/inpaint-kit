@@ -1667,7 +1667,8 @@ function renderEfforts(preferred) {
   ];
   effort = effortChoices.some(choice => choice.id === preferred) ? preferred : '';
   const group = byId('effort-buttons');
-  const autoHint = model?.defaultEffort ? 'Mức mặc định của model: ' + effortLabel(model.defaultEffort) + '.' : 'Mức mặc định của model.';
+  const autoHint = !model || model.efforts?.includes('low') ? 'Dùng mức ' + effortLabel('low') + ' để có ảnh nhanh nhất.'
+    : 'Mức mặc định của model' + (model.defaultEffort ? ': ' + effortLabel(model.defaultEffort) : '') + '.';
   const showEffort = () => {
     byId('effort-value').textContent = effortLabel(effort) || 'Auto';
     byId('effort-hint').textContent = effort ? effortHints[effort] ?? '' : autoHint;

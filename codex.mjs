@@ -138,9 +138,11 @@ export async function withCodex(workspace, run, signal, options = {}) {
   }
 
   async function imageTurn(threadId, text, filename, source, onStarted, settings = {}, references = []) {
-    const input = [{ type: 'text', text: '$imagegen\nUse the built-in image generation tool, not code or an API key. Generate exactly one image. ' + text }];
+    const input = [{ type: 'text', text: 'Use the built-in image generation tool, not code or an API key. Generate exactly one image. ' +
+      'Call the tool immediately with the request below; do not read files, plan, inspect, or comment before or after the call.\n\n' + text }];
     if (source) input.push({ type: 'localImage', path: source });
     for (const path of references) input.push({ type: 'localImage', path });
+    const isSavedImage = item => item?.type === 'imageGeneration' && isAbsolute(item.savedPath ?? '');
     const { match, notifications, result } = await observe(
       async () => {
         const started = await request('turn/start', { threadId, input, ...settings });
@@ -149,24 +151,23 @@ export async function withCodex(workspace, run, signal, options = {}) {
       },
       ({ method, params }) => params?.threadId === threadId &&
         ['item/completed', 'turn/completed'].includes(method),
-      ({ method, params }, started) => method === 'turn/completed' && params.turn.id === started.turn.id,
+      // The picture is all we need: do not wait for Codex's closing remark about it.
+      ({ method, params }, started) => method === 'turn/completed' ? params.turn.id === started.turn.id
+        : params.turnId === started.turn.id && isSavedImage(params.item),
       300_000,
     );
     const { turn } = match.params;
-    if (turn.status !== 'completed') {
+    if (turn && turn.status !== 'completed') {
       throw new Error(`Turn ${turn.status}: ${turn.error?.message ?? turn.id}`);
     }
     const items = notifications.filter(({ method, params }) =>
       method === 'item/completed' && params.turnId === result.turn.id).map(({ params }) => params.item);
-    const images = items.filter(item => item.type === 'imageGeneration');
-    if (images.length === 0) {
+    const image = items.find(isSavedImage);
+    if (!image) {
       const answer = items.filter(item => item.type === 'agentMessage' && item.text?.trim()).at(-1)?.text.trim();
       throw new Error('GPT Image không trả ảnh.' + (answer ? ' Phản hồi từ Codex: ' + answer.slice(0, 360) : ''));
     }
-    if (images.length !== 1 || !isAbsolute(images[0].savedPath ?? '')) {
-      throw new Error(`GPT Image không trả đúng một ảnh đã lưu (nhận được ${images.length} kết quả).`);
-    }
-    const bytes = await readFile(images[0].savedPath);
+    const bytes = await readFile(image.savedPath);
     if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
       throw new Error('Expected a PNG from the built-in image tool');
     }
