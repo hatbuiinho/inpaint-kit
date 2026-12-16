@@ -10,7 +10,7 @@ import {
 import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginInstall, pluginState } from './updater.mjs';
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
-import { antigravityImage, antigravityInfo, antigravityLogin } from './antigravity.mjs';
+import { antigravityImage, antigravityInfo, antigravityInstall, antigravityLogin } from './antigravity.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -137,6 +137,7 @@ async function handle(directory, signal) {
     if (payload?.type === 'photoshop-restart') { reply = await photoshopRestart(); break job; }
     if (payload?.type === 'copy-image') { reply = await copyImage(payload, directory); break job; }
     if (payload?.type === 'antigravity-info') { reply = await antigravityInfo(); break job; }
+    if (payload?.type === 'antigravity-install') { reply = await antigravityInstall(signal); break job; }
     if (payload?.type === 'antigravity-login') { reply = await antigravityLogin(); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
@@ -258,6 +259,7 @@ async function statusReply(request, account) {
     clipboard: true,
     photoshopAgent: true,
     antigravity: true,
+    antigravityInstall: true,
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
     imageGuidance: true,

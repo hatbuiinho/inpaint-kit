@@ -76,7 +76,7 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
 
 async function call(payload, session, hooks) {
   const target = session ?? await findSession();
@@ -119,7 +119,7 @@ async function call(payload, session, hooks) {
     const ready = await job.createFile('ready');
     queued = true;
     await ready.write('ready');
-    if (!['status', 'codex-info', 'antigravity-info', 'antigravity-login'].includes(payload.type)) {
+    if (!['status', 'codex-info', 'antigravity-info', 'antigravity-login', 'antigravity-install'].includes(payload.type)) {
       activeJob = job;
       cancelRequested = false;
       if (payload.type === 'image') setStage('Đang chờ Connector nhận việc…');
@@ -1848,7 +1848,7 @@ function applyStatus(reply, session) {
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
     pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent),
-    antigravity: Boolean(reply.antigravity),
+    antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
@@ -1954,12 +1954,31 @@ async function loadAntigravity() {
     updateHeader();
     if (!useAntigravity()) return '';
     if (!antigravity.installed) {
-      return { text: 'Chưa cài Antigravity CLI trên máy này.', action: { label: 'Xem cách cài', onClick: openAntigravityGuide } };
+      return { text: 'Chưa cài Antigravity CLI trên máy này.', action: installAction() };
     }
     if (!antigravity.signedIn) {
       return { text: antigravity.error || 'Chưa đăng nhập Google cho Nano Banana 3.', action: { label: 'Đăng nhập Google', onClick: startGoogleLogin } };
     }
     return '';
+  });
+}
+
+// Older Connectors cannot install it, so they only get the link to Google's guide.
+function installAction() {
+  return account?.antigravityInstall
+    ? { label: 'Cài Antigravity CLI', onClick: installAntigravity }
+    : { label: 'Xem cách cài', onClick: openAntigravityGuide };
+}
+
+async function installAntigravity() {
+  await run(async () => {
+    showStatus('Đang tải và cài Antigravity CLI từ Google, có thể mất vài phút…');
+    antigravity = await call({ type: 'antigravity-install' }, await findSession());
+    updateHeader();
+    if (antigravity.signedIn) return 'Đã cài Antigravity CLI. Nano Banana 3 đã sẵn sàng.';
+    await call({ type: 'antigravity-login' }, await findSession());
+    return { text: 'Đã cài Antigravity CLI và mở cửa sổ đăng nhập. Đăng nhập Google trong trình duyệt, chọn gói nếu cửa sổ lệnh hỏi, rồi bấm Kiểm tra lại.',
+      action: { label: 'Kiểm tra lại', onClick: loadAntigravity } };
   });
 }
 
@@ -1992,7 +2011,12 @@ function renderAntigravity() {
     actions.appendChild(check);
   } else if (!antigravity.installed) {
     card.appendChild(el('span', { class: 'card-note warn' }, 'Chưa cài Antigravity CLI (agy) trên máy này.'));
-    actions.appendChild(cardButton('Xem cách cài', openAntigravityGuide, { cta: true, disabled: busy }));
+    if (account.antigravityInstall) {
+      card.appendChild(el('span', { class: 'card-note' }, 'Tải từ Google và cài cho riêng người dùng này, không cần quyền Administrator. Antigravity CLI là phần mềm của Google, có điều khoản sử dụng riêng.'));
+    }
+    const install = installAction();
+    actions.appendChild(cardButton(install.label, install.onClick, { cta: true, disabled: busy }));
+    if (account.antigravityInstall) actions.appendChild(cardButton('Hướng dẫn của Google', openAntigravityGuide, { disabled: busy }));
     actions.appendChild(check);
   } else {
     card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Antigravity CLI'),

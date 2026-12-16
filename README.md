@@ -179,8 +179,8 @@ trả về. Model vẫn có thể thay đổi hình học bên trong mask.
 
 Ngay trên nút chạy có mục **Model ảnh** để chọn **GPT Image** hoặc **Nano Banana 3**. Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
 
-1. Cài Antigravity CLI theo hướng dẫn tại `antigravity.google`.
-2. Trong panel, mở **Cài đặt → Nano Banana 3 · Google → Đăng nhập Google**, hoặc chạy `agy login`.
+1. Trong panel, mở **Cài đặt → Nano Banana 3 · Google**, bấm **Kiểm tra**. Nếu máy chưa có Antigravity CLI, bấm **Cài Antigravity CLI**: Connector chạy script cài chính thức của Google cho riêng người dùng này, không cần quyền Administrator, rồi mở bước đăng nhập.
+2. Đăng nhập Google. Nếu máy đã có CLI, bấm **Đăng nhập Google** hoặc chạy `agy login`.
 3. Bấm **Kiểm tra lại**, rồi chọn **Nano Banana 3** ở mục Model ảnh.
 
 - Connector chỉ gọi `agy` ở chế độ headless, không đọc hay lưu phiên đăng nhập Google. Mỗi lượt chạy chặn lệnh hệ thống, duyệt web và MCP; xong thì xóa phiên và ảnh tạm của lượt đó.

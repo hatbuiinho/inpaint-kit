@@ -38,7 +38,7 @@ async function findAgy() {
   return null;
 }
 
-function runAgy(command, args, { cwd, signal, timeoutMs, onLine }) {
+function runAgy(command, args, { cwd, signal, timeoutMs, onLine, label = 'Antigravity' }) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const child = spawn(command, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -51,7 +51,7 @@ function runAgy(command, args, { cwd, signal, timeoutMs, onLine }) {
       child.kill();
     };
     const cancel = () => stop(signal.reason);
-    const timer = setTimeout(() => stop(new Error('Antigravity không trả kết quả sau ' + Math.round(timeoutMs / 1000) + ' giây.')), timeoutMs);
+    const timer = setTimeout(() => stop(new Error(label + ' không trả kết quả sau ' + Math.round(timeoutMs / 1000) + ' giây.')), timeoutMs);
     signal?.addEventListener('abort', cancel, { once: true });
     lines.on('line', line => {
       output += line + '\n';
@@ -105,10 +105,42 @@ export async function antigravityInfo() {
   };
 }
 
+// Google's own one-line installers, run only when the user asks for it. They install for
+// this user without administrator rights and verify the download's SHA-512 themselves.
+export const installCommand = process.platform === 'win32'
+  ? 'irm https://antigravity.google/cli/install.ps1 | iex'
+  : 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+
+export async function antigravityInstall(signal) {
+  if (!await findAgy()) {
+    console.log('[TTPQ] Đang cài Antigravity CLI từ antigravity.google…');
+    const [command, args] = process.platform === 'win32'
+      ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
+        // Windows PowerShell 5.1 may default to old TLS, and its progress bar slows downloads down a lot.
+        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; " +
+        '[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; ' +
+        installCommand]]
+      : ['/bin/bash', ['-c', 'set -o pipefail; ' + installCommand]];
+    let result;
+    try {
+      result = await runAgy(command, args, { cwd: homedir(), signal, timeoutMs: 10 * 60_000, label: 'Trình cài Antigravity' });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      result = { code: 1, output: '', errors: error.message };
+    }
+    if (!await findAgy()) {
+      const reason = (result.errors.trim() || result.output.trim()).split('\n').slice(-4).join(' ').slice(0, 400);
+      throw new Error('Không cài được Antigravity CLI.' + (reason ? ' ' + reason : '') +
+        ' Có thể tự chạy lệnh này trong ' + (process.platform === 'win32' ? 'PowerShell' : 'Terminal') + ': ' + installCommand);
+    }
+  }
+  return antigravityInfo();
+}
+
 // `agy login` may ask which plan to use, so it needs a real terminal window.
 export async function antigravityLogin() {
   const command = await findAgy();
-  if (!command) throw new Error('Chưa cài Antigravity CLI. Cài theo hướng dẫn tại antigravity.google rồi thử lại.');
+  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Nano Banana → Cài Antigravity CLI.');
   const windows = process.platform === 'win32';
   const script = join(root, windows ? 'google-login.cmd' : 'google-login.command');
   await writeFile(script, windows ? '@echo off\r\n"' + command + '" login\r\npause\r\n'
@@ -147,7 +179,7 @@ async function findResult(id, response) {
 // images: absolute paths inside workspace, in the attachment order the prompt uses.
 export async function antigravityImage({ workspace, prompt, images, ratio, signal, onStarted }) {
   const command = await findAgy();
-  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Nano Banana để xem hướng dẫn.');
+  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Nano Banana → Cài Antigravity CLI.');
   const request = [
     'Make exactly one image with the built-in image generation tool: one attempt, no retries and no second version. ' +
       'Do not run commands, write files, browse, or ask questions.',

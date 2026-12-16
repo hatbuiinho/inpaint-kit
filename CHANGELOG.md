@@ -1,5 +1,9 @@
 # Thay đổi
 
+## 0.8.1
+- Nano Banana 3: thêm nút "Cài Antigravity CLI" khi máy chưa có. Connector chạy script cài chính thức của Google cho riêng người dùng đó (Windows và macOS), rồi mở bước đăng nhập Google.
+- Cài lỗi thì panel hiện lý do và lệnh để tự chạy.
+
 ## 0.8.0
 - Thêm Nano Banana 3 qua tài khoản Google, không cần API key: chọn ở mục "Model ảnh" ngay trên nút chạy, dùng được cho Sửa vùng chọn, Generative fill, Đổi nhân vật và Tạo ảnh. Cần cài Antigravity CLI (agy) và đăng nhập Google trên máy. GPT Image vẫn là mặc định.
 - Cài đặt có thẻ "Nano Banana 3 · Google": đăng nhập, đổi tài khoản và xem hạn mức.
