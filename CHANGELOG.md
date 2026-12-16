@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.9.1
+- Google Flow: sửa lỗi đã đăng nhập mà bước "3 · Kết nối" vẫn báo chưa đăng nhập. Nếu Flow không hiện nút New project, panel hướng dẫn tự mở một dự án để dùng.
+- Google Flow: bước "2 · Cho phép" có trang hướng dẫn rõ từng bước, kèm nút sao chép địa chỉ cần mở. Bước đã xong hiện dấu ✓.
+- Sửa nhãn "⚡ 1K" bị cắt chữ.
+
 ## 0.9.0
 - Chạy nhiều tác vụ ảnh cùng lúc: bấm chạy xong là chọn được vùng khác hoặc tài liệu khác ngay. Mỗi lần bấm là một dòng trong danh sách tác vụ, hủy hoặc chạy lại riêng được. GPT Image chạy tối đa 3 ảnh song song; Nano Banana và Flow chạy lần lượt.
 - Ảnh xong được đặt vào đúng tài liệu gốc, giữ nguyên tài liệu và layer đang chọn. Photoshop bận thì panel tự thử lại; tài liệu đã đóng thì ảnh vẫn giữ để mở riêng.

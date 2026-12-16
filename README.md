@@ -209,7 +209,7 @@ Flow dùng hạn mức tạo ảnh của gói Google AI, tách khỏi hạn mứ
 Cần Google Chrome 144 trở lên. Trong **Cài đặt → Google Flow**, làm lần lượt:
 
 1. **1 · Đăng nhập**: mở cửa sổ Chrome riêng để bạn đăng nhập Google; trong lúc đó Connector không kết nối vào cửa sổ. Lần đầu Connector tải thêm thư viện `playwright-core` từ npm (khoảng 14 MB).
-2. **2 · Cho phép**: mở trang `chrome://inspect/#remote-debugging` trong cửa sổ đó để bạn bật cho phép kết nối. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ FLOW CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
+2. **2 · Cho phép**: mở trang hướng dẫn trong cửa sổ đó. Bấm **Sao chép**, dán `chrome://inspect/#remote-debugging` vào tab mới (Chrome không cho phần mềm tự mở địa chỉ này), rồi đánh dấu **Allow remote debugging for this browser instance**. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ FLOW CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
 3. **3 · Kết nối**: Chrome hỏi, bấm **Allow**. Connector giữ kết nối này; Chrome sẽ hỏi lại khi mở lại Connector hoặc cửa sổ Flow.
 
 Sau đó chọn **Flow** ở mục Model. Cỡ ảnh: **⚡ 1K** (Thinking Low, nhanh nhất), **1K** hoặc **2K** (Thinking Medium). Chọn 2–4 biến thể thì Flow tạo cùng lúc trong một lượt.

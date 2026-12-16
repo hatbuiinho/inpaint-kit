@@ -2440,7 +2440,8 @@ async function startFlowLogin() {
 async function allowFlow() {
   await run(async () => {
     flow = { ...await call({ type: 'flow-allow' }, await findSession()), signedIn: false };
-    return 'Trong trang Chrome vừa mở, bật cho phép remote debugging, rồi sang bước 3.';
+    return flow.allowed ? '✓ Cửa sổ Flow đã cho phép kết nối. Bấm 3 · Kết nối.'
+      : 'Làm theo trang hướng dẫn vừa mở trong cửa sổ Flow, rồi bấm 3 · Kết nối.';
   });
 }
 
@@ -2450,7 +2451,7 @@ async function connectFlow() {
     flow = await call({ type: 'flow-connect' }, await findSession());
     updateHeader();
     return flow.signedIn ? '✓ Flow đã sẵn sàng. Để cửa sổ Chrome đó mở khi tạo ảnh.'
-      : 'Đã kết nối được nhưng Flow chưa đăng nhập. Làm lại bước 1, rồi bấm bước 3.';
+      : 'Đã kết nối nhưng chưa thấy tài khoản trong cửa sổ Flow. Nếu bạn đã đăng nhập, gửi nhật ký Connector; nếu chưa, làm lại bước 1.';
   });
 }
 
@@ -2483,8 +2484,8 @@ function renderFlow() {
     card.appendChild(el('span', { class: 'card-note' }, 'Làm lần lượt: 1. đăng nhập Google; 2. cho phép kết nối trong Chrome (từ bản 144); 3. kết nối và bấm cho phép khi Chrome hỏi.'));
   }
   const actions = el('div', { class: 'card-actions' },
-    cardButton('1 · Đăng nhập', startFlowLogin, { disabled: busy, title: 'Mở cửa sổ Chrome của Flow để đăng nhập Google' }),
-    cardButton('2 · Cho phép', allowFlow, { disabled: busy, title: 'Mở trang chrome://inspect/#remote-debugging của Chrome' }),
+    cardButton((flow?.signedIn ? '✓ ' : '') + '1 · Đăng nhập', startFlowLogin, { disabled: busy, title: 'Mở cửa sổ Chrome của Flow để đăng nhập Google' }),
+    cardButton((flow?.allowed ? '✓ ' : '') + '2 · Cho phép', allowFlow, { disabled: busy, title: 'Mở trang hướng dẫn cho phép kết nối trong cửa sổ Flow' }),
     cardButton('3 · Kết nối', connectFlow, { disabled: busy, title: 'Kết nối Connector với cửa sổ Flow' }),
     cardButton('↻', loadFlow, { disabled: busy, title: 'Kiểm tra lại' }));
   card.appendChild(actions);

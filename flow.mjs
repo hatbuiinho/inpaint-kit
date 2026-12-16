@@ -170,7 +170,25 @@ async function waitFor(check, timeoutMs, signal, every = 120) {
   }
 }
 
-const signedIn = async page => onFlow(page) && (await visible(button(page, 'New project')) || await visible(button(page, 'Settings trigger')));
+const newProject = page => page.getByRole('button', { name: /new project/i }).first();
+
+// The home page has several layouts, and "New project" can be missing until it is scrolled to,
+// so the account button counts as well. Signed out, Flow goes to /about.
+async function signedIn(page) {
+  if (!onFlow(page) || new URL(page.url()).pathname.startsWith('/about')) return false;
+  for (const item of [page.getByRole('button', { name: /^(Google Account:|Account details)/i }).first(), newProject(page), button(page, 'Settings trigger')]) {
+    if (await visible(item)) return true;
+  }
+  return false;
+}
+
+// For connector.log when the page is not what was expected. Leaves account names out.
+async function describe(page) {
+  const names = await page.getByRole('button').evaluateAll(nodes => nodes.map(node =>
+    (node.getAttribute('aria-label') || node.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40))).catch(() => []);
+  console.log('[TTPQ] Trang Flow: ' + new URL(page.url()).pathname.replace(/[0-9a-f-]{36}/, '…') + ' · nút: ' +
+    names.filter(name => name && !/@|^Google Account/i.test(name)).slice(0, 30).join(' | '));
+}
 
 // ---- Account ----
 // Never opens a window and never makes Chrome ask anything.
@@ -197,17 +215,29 @@ export async function flowLogin(signal) {
   return flowInfo();
 }
 
-// Opens Chrome's own page where the user allows remote debugging. Only the user can turn it on.
+// Only the user can allow the connection, on Chrome's own settings page. Chrome ignores chrome://
+// addresses that another program asks it to open, so this opens a page that explains the steps.
+const allowPage = `<!doctype html><html lang="vi"><meta charset="utf-8"><title>★ CỬA SỔ FLOW CỦA TTPQ</title>
+<style>body{font:17px/1.6 system-ui,sans-serif;max-width:680px;margin:36px auto;padding:0 24px;color:#1f2430}h1{color:#1a56c4;font-size:26px;margin:0 0 4px}
+li{margin:0 0 20px;padding-left:6px}code{background:#eef2fb;padding:5px 9px;border-radius:6px;font-size:16px;user-select:all}
+button{font:600 16px system-ui,sans-serif;margin-left:8px;padding:7px 16px;border:0;border-radius:7px;background:#1a56c4;color:#fff;cursor:pointer}
+kbd{border:1px solid #b9c0cf;border-bottom-width:2px;border-radius:5px;padding:1px 7px;background:#fff}
+.box{display:block;margin-top:8px;padding:12px 16px;border:1px solid #cfd5e2;border-radius:8px}.box b{color:#1a73e8}.note{color:#6a4a00;background:#fff6dd;padding:12px 16px;border-radius:8px}</style>
+<h1>★ Cho phép TTPQ kết nối với cửa sổ này</h1><p>Chỉ cần làm một lần. Làm ngay trong cửa sổ Chrome đang hiện trang này.</p>
+<ol><li>Bấm <b>Sao chép</b>:<br><code id="a">chrome://inspect/#remote-debugging</code><button id="c">Sao chép</button></li>
+<li>Mở tab mới (<kbd>${process.platform === 'darwin' ? '⌘ T' : 'Ctrl T'}</kbd>), dán địa chỉ (<kbd>${process.platform === 'darwin' ? '⌘ V' : 'Ctrl V'}</kbd>) rồi nhấn <kbd>Enter</kbd>.</li>
+<li>Đánh dấu vào ô này:<span class="box"><b>☑</b> Allow remote debugging for this browser instance</span></li>
+<li>Quay lại Photoshop, bấm <b>3 · Kết nối</b>. Khi Chrome hỏi thì bấm <b>Allow</b>.</li></ol>
+<p class="note">Chỉ bật ở cửa sổ này, không bật ở Chrome bạn dùng hằng ngày: làm vậy sẽ cho phần mềm khác xin kết nối vào mọi trang bạn đang đăng nhập. Muốn tắt thì bỏ dấu ở chính ô đó.</p>
+<script>document.getElementById('c').onclick=async e=>{const t=document.getElementById('a').textContent;let ok=true;try{await navigator.clipboard.writeText(t)}catch{getSelection().selectAllChildren(document.getElementById('a'));ok=document.execCommand('copy')}e.target.textContent=ok?'✓ Đã chép':'Nhấn Ctrl/⌘ C'}</script></html>`;
+
 export async function flowAllow() {
-  // A labelled tab beside it: this window is easily mistaken for the user's everyday Chrome.
-  const guide = join(home, 'guide.html');
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(guide, `<!doctype html><meta charset="utf-8"><title>★ CỬA SỔ FLOW CỦA TTPQ</title>
-<body style="font:18px/1.6 sans-serif;max-width:640px;margin:60px auto;padding:0 24px">
-<h1 style="color:#1a56c4">★ Cửa sổ Flow của TTPQ</h1>
-<p>Mở tab <b>Inspect</b> ngay cạnh tab này, <b>trong chính cửa sổ này</b>, rồi bật cho phép remote debugging.</p>
-<p>Không bật ở cửa sổ Chrome bạn dùng hằng ngày: làm vậy sẽ cho phép phần mềm khác xin kết nối vào mọi trang bạn đang đăng nhập.</p>`);
-  await showChrome(pathToFileURL(guide).href, 'chrome://inspect/#remote-debugging');
+  if (!await debugAddress()) {
+    const guide = join(home, 'guide.html');
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await writeFile(guide, allowPage);
+    await showChrome(pathToFileURL(guide).href);
+  }
   return flowInfo();
 }
 
@@ -218,9 +248,15 @@ export async function flowConnect(signal) {
   const page = await flowPage(browser);
   // Always loaded afresh: the page the sign-in ends on has another layout and may be in another language.
   await page.goto(site + '/?hl=en', { waitUntil: 'domcontentloaded' });
-  const ready = await waitFor(() => signedIn(page), 15_000, signal) === true;
+  const ready = await waitFor(() => signedIn(page), 25_000, signal, 300) === true;
   await saveState({ signedIn: ready });
-  if (!ready) await disconnect();
+  if (!ready) {
+    await describe(page);
+    await disconnect();
+  } else {
+    page.setDefaultTimeout(15_000);
+    await openProject(page, signal); // so a problem shows now and not on the first picture
+  }
   return { ...await flowInfo(), signedIn: ready };
 }
 
@@ -257,7 +293,15 @@ const ingredients = page => page.getByRole('button', { name: /^ingredient/i });
 
 async function openProject(page, signal) {
   const ready = () => visible(button(page, 'Settings trigger'));
-  const { project } = await readState();
+  let { project, adopt } = await readState();
+  // After "press New project yourself": use the project the user opened.
+  if (adopt) {
+    const opened = connection.contexts()[0].pages().filter(onFlow).map(item => item.url().match(/\/project\/([0-9a-f-]{36})/)?.[1]).find(Boolean);
+    if (opened) {
+      project = opened;
+      await saveState({ project, adopt: false });
+    }
+  }
   if (/^[0-9a-f-]{36}$/.test(project ?? '')) {
     if (page.url().includes('/project/' + project) && await ready() && await isClean(page).catch(() => false)) return;
     // Loading the page again also clears whatever an interrupted run left in the prompt box.
@@ -265,14 +309,29 @@ async function openProject(page, signal) {
     if (await waitFor(ready, 20_000, signal) && page.url().includes(project)) return;
   }
   await page.goto(site + '/?hl=en', { waitUntil: 'domcontentloaded' });
-  if (!await waitFor(() => visible(button(page, 'New project')), 20_000, signal)) {
+  if (!await waitFor(() => signedIn(page), 25_000, signal, 300)) {
     await checkBlocked(page);
+    await describe(page);
     await saveState({ signedIn: false });
     await page.bringToFront();
     await disconnect(); // the user signs in with nothing attached
     throw flowError('Chưa đăng nhập Google Flow. Đăng nhập trong cửa sổ Chrome của Flow rồi chạy lại.', true);
   }
-  await button(page, 'New project').click();
+  let found = await waitFor(() => visible(newProject(page)), 4000, signal);
+  for (let step = 0; step < 8 && !found; step++) {
+    const size = await page.evaluate(() => [innerWidth, innerHeight]);
+    await page.mouse.move(size[0] / 2, size[1] / 2);
+    await page.mouse.wheel(0, size[1] * 0.8);
+    found = await waitFor(() => visible(newProject(page)), 1200, signal);
+  }
+  if (!found) {
+    await checkBlocked(page);
+    await describe(page);
+    await saveState({ adopt: true });
+    await page.bringToFront();
+    throw flowError('Đã đăng nhập Flow nhưng không thấy nút New project. Tự mở một dự án mới trong cửa sổ Flow, để trang dự án mở rồi thử lại.');
+  }
+  await newProject(page).click();
   await page.waitForURL(/\/project\/[0-9a-f-]{36}/, { timeout: 30_000 });
   if (!await waitFor(ready, 30_000, signal)) throw flowError('Flow không mở được dự án mới.');
   await saveState({ project: page.url().match(/\/project\/([0-9a-f-]{36})/)[1] });
