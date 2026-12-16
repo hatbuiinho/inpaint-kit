@@ -118,11 +118,25 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
    - **Hòa mép**: làm mềm mask phía trong mép vùng chọn.
    - **Ngữ cảnh**: phần ảnh gửi thêm quanh vùng chọn (20–150%, tự giảm khi vùng cắt vượt quá canvas). Rộng hơn giúp model bắt ánh sáng tốt hơn nhưng phần sửa có ít điểm ảnh hơn.
    - **Mở rộng / thu mask**: ±px trước khi gửi, không đổi vùng chọn trong Photoshop.
-   - **Số biến thể**: chạy nhiều lượt GPT Image, gom vào group `InpaintKit · Biến thể`.
+   - **Số biến thể**: chạy nhiều lượt cùng lúc (trong giới hạn bên dưới), gom vào group `InpaintKit · Biến thể`.
    - **Hòa màu lại layer đang chọn**: thêm Curves `InpaintKit · Khớp màu` clip vào layer kết quả. Chỉnh sửa được và không phá ảnh. Chỉ dùng được với layer có mask tạo từ bản 0.3.0 trở lên, vì layer phải còn pixel ngoài mask để đo màu.
 
    Layer kết quả giữ toàn bộ vùng cắt đã chỉnh màu, chỉ mask che bớt, nên có thể vẽ mask rộng thêm mà không lộ mép. Mỗi lần sửa, vùng chọn được lưu vào channel `TTPQ · Vùng chọn gần nhất`; nút **↺ Vùng chọn cũ** nạp lại vùng chọn đó. Mục **Gần đây** lưu 8 mô tả gần nhất để dùng lại.
 6. Trong **Tạo ảnh**, chọn tỉ lệ **Tự động**, **Vuông**, **Dọc**, **Ngang** hoặc **Theo canvas đang mở**. Nếu ảnh trả về khác tỉ lệ đã chọn, panel cắt giữa ảnh, không kéo méo. Kết quả có thể mở thành tài liệu riêng hoặc đặt dưới dạng **Smart Object** nhúng vào tài liệu đang mở lúc bấm tạo. Nếu không đặt được, panel giữ ảnh đã tạo trong tài liệu riêng. Dùng **Save As** để lưu. **Hủy** dừng việc chờ ảnh và yêu cầu helper dừng tiến trình Codex; không bảo đảm hoàn lại hạn mức đã sử dụng.
+
+## Chạy nhiều tác vụ ảnh
+
+Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn vùng khác hoặc tài liệu khác. Mỗi lần bấm là một dòng trong danh sách tác vụ; ảnh, mô tả, tham chiếu và cài đặt được giữ lại đúng như lúc bấm.
+
+- GPT Image chạy tối đa 3 ảnh cùng lúc, Nano Banana và Flow mỗi bên 1 ảnh; phần còn lại xếp hàng. Danh sách nhận tối đa 8 tác vụ chưa xong.
+- Ảnh xong được đặt lần lượt vào đúng tài liệu gốc, giữ nguyên tài liệu và layer bạn đang chọn. Photoshop đang bận (hộp thoại, Free Transform…) thì panel tự thử lại trong 10 phút.
+- Tài liệu gốc đã đóng hoặc đổi kích thước: ảnh được giữ trong danh sách, bấm **↓** (ghép lại) hoặc **↗** (mở ảnh riêng) mà không tốn thêm lượt.
+- Hai vùng chồng nhau vẫn chạy được, nhưng ảnh sau không thấy kết quả của ảnh trước.
+- Đăng nhập, cập nhật, cài plugin và Codex · Photoshop chờ các tác vụ ảnh xong rồi mới chạy.
+- Các nút khác trên mỗi dòng: **↻** chạy lại, **⋯** chi tiết, **✕** hủy hoặc bỏ khỏi danh sách. Di chuột lên nút để xem tên đầy đủ.
+- Đóng Photoshop sẽ mất các tác vụ chưa xong.
+
+Connector bản cũ chạy từng ảnh một.
 
 ## Đăng nhập và Connector
 
@@ -177,16 +191,41 @@ trả về. Model vẫn có thể thay đổi hình học bên trong mask.
 
 ## Nano Banana 3 qua tài khoản Google
 
-Ngay trên nút chạy có mục **Model ảnh** để chọn **GPT Image** hoặc **Nano Banana 3**. Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
+Ngay trên nút chạy có mục **Model**: **GPT** (GPT Image), **NB3** (Nano Banana 3 qua Antigravity) và **Flow** (Nano Banana 3 qua Google Flow, xem mục sau). Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
 
 1. Trong panel, mở **Cài đặt → Nano Banana 3 · Google**, bấm **Kiểm tra**. Nếu máy chưa có Antigravity CLI, bấm **Cài Antigravity CLI**: Connector chạy script cài chính thức của Google cho riêng người dùng này, không cần quyền Administrator, rồi mở bước đăng nhập.
 2. Đăng nhập Google. Nếu máy đã có CLI, bấm **Đăng nhập Google** hoặc chạy `agy login`.
-3. Bấm **Kiểm tra lại**, rồi chọn **Nano Banana 3** ở mục Model ảnh.
+3. Bấm **Kiểm tra lại**, rồi chọn **NB3** ở mục Model.
 
 - Connector chỉ gọi `agy` ở chế độ headless, không đọc hay lưu phiên đăng nhập Google. Mỗi lượt chạy chặn lệnh hệ thống, duyệt web và MCP; xong thì xóa phiên và ảnh tạm của lượt đó.
 - Antigravity tự chọn model ảnh và trả ảnh khoảng 1K, chưa chọn được 2K/4K. Google có thể giới hạn riêng số lượt tạo ảnh mà không hiện trong hạn mức.
 - Mỗi người dùng tài khoản của chính mình. Theo Google, Nano Banana 3 trong Antigravity dành cho tài khoản cá nhân.
 - **Công cụ** (Codex · Photoshop) vẫn dùng tài khoản ChatGPT.
+
+## Google Flow (thử nghiệm)
+
+Flow dùng hạn mức tạo ảnh của gói Google AI, tách khỏi hạn mức của Antigravity. Connector thao tác trang Flow trong một cửa sổ Chrome riêng, do bạn tự đăng nhập.
+
+Cần Google Chrome 144 trở lên. Trong **Cài đặt → Google Flow**, làm lần lượt:
+
+1. **1 · Đăng nhập**: mở cửa sổ Chrome riêng để bạn đăng nhập Google; trong lúc đó Connector không kết nối vào cửa sổ. Lần đầu Connector tải thêm thư viện `playwright-core` từ npm (khoảng 14 MB).
+2. **2 · Cho phép**: mở trang `chrome://inspect/#remote-debugging` trong cửa sổ đó để bạn bật cho phép kết nối. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ FLOW CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
+3. **3 · Kết nối**: Chrome hỏi, bấm **Allow**. Connector giữ kết nối này; Chrome sẽ hỏi lại khi mở lại Connector hoặc cửa sổ Flow.
+
+Sau đó chọn **Flow** ở mục Model. Cỡ ảnh: **⚡ 1K** (Thinking Low, nhanh nhất), **1K** hoặc **2K** (Thinking Medium). Chọn 2–4 biến thể thì Flow tạo cùng lúc trong một lượt.
+
+Lần đầu gửi ảnh lên, Flow hỏi về quyền dùng ảnh. Connector dừng lại để bạn tự đọc và trả lời trong cửa sổ Flow, rồi chạy lại tác vụ.
+
+- **Rủi ro:** tự động hóa trang Flow có thể trái điều khoản của Google và khiến tài khoản bị hạn chế. Cân nhắc trước khi dùng tài khoản quan trọng.
+- Google có thể đóng watermark nhìn thấy được tùy khu vực và gói. TTPQ giữ nguyên ảnh Flow trả về.
+- Connector chỉ bấm tạo khi Flow báo lượt đó tốn **0 credit**, mỗi lần một tác vụ. Gặp yêu cầu xác minh thì dừng và đưa cửa sổ lên để bạn tự xử lý.
+- Để cửa sổ Chrome đó mở và không thao tác trong đó khi đang tạo ảnh. Nếu đã đóng, lượt sau tự mở lại.
+- Ảnh gửi đi và ảnh kết quả nằm trong dự án `TTPQ AI Studio` trên Flow; xóa ở đó khi không cần.
+- Hủy một lượt đã bấm tạo không bảo đảm hoàn lại hạn mức.
+- Phiên đăng nhập nằm trong profile Chrome tại `~/.ttpq-flow`, không nằm trong thư mục kết nối. Trình gỡ cài đặt không xóa thư mục này; đóng cửa sổ Flow rồi tự xóa nếu không dùng nữa.
+- Flow đổi giao diện thì tính năng này có thể ngừng chạy cho tới khi TTPQ cập nhật.
+
+Cách thao tác trang Flow được phỏng theo [flow-mcp](https://github.com/GTAI-1/flow-mcp) (giấy phép ISC, Copyright (c) 2026 GTAI-1); toàn văn giấy phép nằm ở đầu `flow.mjs`.
 
 ## Cập nhật plugin khi Photoshop đang mở
 

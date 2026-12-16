@@ -76,36 +76,31 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'flow-info': 30_000, 'flow-login': 7 * 60_000, 'flow-allow': 30_000, 'flow-connect': 7 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
+
+// The Connector runs these alone, so they wait until no image is being made.
+const exclusiveJobs = new Set(['login', 'logout', 'codex-update', 'codex-rollback', 'app-update', 'app-rollback',
+  'plugin-install', 'photoshop-restart', 'antigravity-install', 'antigravity-login', 'flow-login', 'flow-allow', 'flow-connect', 'ps-agent']);
+const quietJobs = new Set(['image', 'status', 'codex-info', 'antigravity-info', 'antigravity-login', 'antigravity-install', 'flow-info', 'flow-login', 'flow-allow', 'flow-connect']);
 
 async function call(payload, session, hooks) {
+  if (!exclusiveJobs.has(payload.type)) return sendJob(payload, session, hooks);
+  await imageTasksDone();
+  exclusiveRunning++;
+  try {
+    return await sendJob(payload, session, hooks);
+  } finally {
+    exclusiveRunning--;
+    pumpTasks();
+  }
+}
+
+async function sendJob(payload, session, hooks) {
   const target = session ?? await findSession();
   const job = await target.createFolder('job-' + Date.now() + '-' + Math.random().toString(36).slice(2));
   let completed = false;
   let queued = false;
   try {
-    if (payload.type === 'image') {
-      const roles = payload.referenceRoles ?? references.map(reference => reference.role ?? '');
-      const needsGuidance = payload.selectionGuide || payload.aspectRatio || roles.some(Boolean);
-      if ((needsGuidance || references.length) && target.name !== connectedSession) await checkConnection(target);
-      if (needsGuidance && !imageGuidance) {
-        throw new Error('Dừng rồi mở lại Connector để dùng bản đồ vùng chọn, vai trò ref hoặc tỉ lệ ảnh.');
-      }
-      if (roles.some(Boolean)) payload.referenceRoles = roles;
-    }
-    if (payload.type === 'image' && references.length) {
-      if (references.length > maxReferences) throw new Error('Connector chưa hỗ trợ ảnh tham chiếu. Hãy khởi động lại Connector.');
-      const names = [];
-      for (const [index, reference] of references.entries()) {
-        const bytes = await reference.read();
-        if (bytes.byteLength > 8 * 1024 * 1024) throw new Error('Mỗi ảnh tham chiếu tối đa 8 MB: ' + reference.name);
-        const name = 'ref-' + (index + 1) + (/\.png$/i.test(reference.name) ? '.png' : '.jpg');
-        const attachment = await job.createFile(name);
-        await attachment.write(bytes, { format: formats.binary });
-        names.push(name);
-      }
-      payload.references = names;
-    }
     if (payload.files) {
       // Binary attachments for the Connector (e.g. raw pixels for copy-image).
       for (const [name, bytes] of Object.entries(payload.files)) {
@@ -119,10 +114,10 @@ async function call(payload, session, hooks) {
     const ready = await job.createFile('ready');
     queued = true;
     await ready.write('ready');
-    if (!['status', 'codex-info', 'antigravity-info', 'antigravity-login', 'antigravity-install'].includes(payload.type)) {
+    hooks?.onJob?.(job);
+    if (!quietJobs.has(payload.type)) {
       activeJob = job;
       cancelRequested = false;
-      if (payload.type === 'image') setStage('Đang chờ Connector nhận việc…');
       byId('cancel').disabled = false;
     }
     const deadline = Date.now() + (callDeadlines[payload.type] ?? 360_000);
@@ -136,31 +131,32 @@ async function call(payload, session, hooks) {
           const error = new Error(result.error);
           error.needsLogin = result.needsLogin === true;
           error.needsGoogleLogin = result.needsGoogleLogin === true;
+          error.needsFlowLogin = result.needsFlowLogin === true;
           throw error;
         }
         if (result.image) {
-          setStage('Đang nhận ảnh…');
           const image = await job.getEntry('result.png');
-          return await image.read({ format: formats.binary });
+          const first = await image.read({ format: formats.binary });
+          if (!payload.count) return first;
+          const all = [first];
+          for (let number = 2; number <= (result.count ?? 1); number++) {
+            all.push(await (await job.getEntry('result-' + number + '.png')).read({ format: formats.binary }));
+          }
+          return all;
         }
         return result;
       }
-      if (hooks?.onPoll && !cancelRequested) await hooks.onPoll(new Set(files.map(file => file.name)), job);
-      if (payload.type === 'image' && !cancelRequested) {
-        const names = new Set(files.map(file => file.name));
-        const stage = names.has('delivering') ? 'Đang chuẩn bị trả ảnh…'
-          : names.has('submitted') ? providerName() + ' đang vẽ · thường khoảng ' + clock(expectedImageMs())
-          : names.has('connecting') ? (useAntigravity() ? 'Đang kết nối Antigravity…' : 'Đang kết nối Codex…') : '';
-        if (stage) setStage(stage);
-      }
+      if (hooks?.onPoll && (payload.type === 'image' || !cancelRequested)) await hooks.onPoll(new Set(files.map(file => file.name)), job);
       await new Promise(resolve => setTimeout(resolve, 350));
     }
     const marker = await job.createFile('cancel', { overwrite: true });
     await marker.write('cancel');
     throw new Error('Helper không phản hồi. Kiểm tra Terminal và chọn đúng thư mục của lần chạy hiện tại.');
   } finally {
-    activeJob = undefined;
-    byId('cancel').disabled = true;
+    if (activeJob === job) {
+      activeJob = undefined;
+      byId('cancel').disabled = true;
+    }
     if (completed || !queued) {
       try {
         for (const file of await job.getEntries()) await file.delete();
@@ -490,7 +486,7 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
     const selection = {
       id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage, transparency,
-      selectionWidth: width, selectionHeight: height,
+      selectionWidth: width, selectionHeight: height, bounds,
     };
     if (withGuide || transparency) selection.guide = await encodeSelectionGuide(selection);
     if (keepSelection) await saveSelectionChannel(doc);
@@ -619,6 +615,51 @@ async function importGeneration(file, { ratio, targetId, exactRatio }, context) 
   }
 }
 
+// Photoshop refuses plugin work while the user is in a dialog, a transform or another plugin.
+// Nothing has run yet in that case, so wait and try again.
+const modalPatienceMs = 10 * 60_000;
+
+async function modalWhenFree(work, commandName, onWait) {
+  const deadline = Date.now() + modalPatienceMs;
+  for (;;) {
+    let entered = false;
+    try {
+      return await core.executeAsModal(context => { entered = true; return work(context); }, { commandName });
+    } catch (error) {
+      if (entered || Date.now() > deadline) throw error;
+      onWait?.();
+      // Do not hold up the panel meanwhile; take the turn back once it is idle.
+      importing = false;
+      do await new Promise(resolve => setTimeout(resolve, 1500)); while (busy && !waitingForTasks);
+      importing = true;
+    }
+  }
+}
+
+// Bring the user back to the document they were in.
+function activateDocument(id) {
+  const doc = Array.from(app.documents).find(item => item.id === id);
+  if (doc && app.activeDocument?.id !== id) app.activeDocument = doc;
+}
+
+// Results arrive while the user works: the next brush stroke must still go to the layer they chose.
+function selectLayers(doc, ids) {
+  try {
+    const layers = [];
+    const visit = list => { for (const layer of Array.from(list)) { layers.push(layer); if (layer.layers) visit(layer.layers); } };
+    visit(doc.layers);
+    if (!layers.some(layer => ids.has(layer.id))) return;
+    for (const layer of layers) if (ids.has(layer.id)) layer.selected = true;
+    for (const layer of layers) if (!ids.has(layer.id) && layer.selected) layer.selected = false;
+  } catch (error) {
+    console.warn('[TTPQ AI Studio] Không chọn lại được layer:', error);
+  }
+}
+
+function selectedLayerIds(doc) {
+  return new Set(Array.from(doc.activeLayers, layer => layer.id));
+}
+
 async function importImage(bytes, selection, generation) {
   const folder = await localFileSystem.getTemporaryFolder();
   // Nano Banana returns JPEG; Photoshop picks the reader from the extension.
@@ -627,8 +668,14 @@ async function importImage(bytes, selection, generation) {
   const file = await folder.createFile('inpaintkit-' + Date.now() + extension);
   try {
     await file.write(bytes, { format: formats.binary });
-    return await core.executeAsModal(async context => {
-      if (!selection) return importGeneration(file, generation, context);
+    return await modalWhenFree(async context => {
+      if (!selection) {
+        const before = app.activeDocument?.id;
+        const message = await importGeneration(file, generation, context);
+        // A new document comes to the front; a placed Smart Object does not move the user.
+        if (message.startsWith('Đã đặt')) activateDocument(before);
+        return message;
+      }
       let layerId;
       let summary = '';
       let misaligned = false;
@@ -639,6 +686,8 @@ async function importImage(bytes, selection, generation) {
       if (!target || target.width !== selection.width || target.height !== selection.height) {
         throw new Error('Tài liệu gốc đã đóng hoặc đổi kích thước.');
       }
+      if (!psTools.isRgb8(target)) throw new Error('Tài liệu gốc không còn là RGB 8 bit.');
+      const before = app.activeDocument?.id;
       const result = await app.open(file);
       try {
         if (result.width !== result.height) throw new Error('Ảnh trả về không vuông; không ghép để tránh làm méo ảnh.');
@@ -663,7 +712,7 @@ async function importImage(bytes, selection, generation) {
           const coverage = selection.coverage.slice();
           const options = selection.blend;
           const original = options.align || options.colorMatch || options.grain
-            ? await readOriginalCrop(selection) : null;
+            ? selection.original ?? await readOriginalCrop(selection) : null;
           lap('read');
           let report;
           ({ imageData: protectedPixels, report } = await harmonizeResult(pixels.imageData, coverage, original, options));
@@ -684,6 +733,7 @@ async function importImage(bytes, selection, generation) {
           app.activeDocument = target;
           const history = await context.hostControl.suspendHistory({ documentID: target.id, name: 'InpaintKit: Sửa vùng chọn' });
           let commit = false;
+          const chosen = selectedLayerIds(target);
           try {
             const top = target.layers[0];
             const layer = await target.createLayer({ name: generation?.layerName ?? 'InpaintKit · Vùng chỉnh sửa' });
@@ -697,6 +747,7 @@ async function importImage(bytes, selection, generation) {
             await imaging.putLayerMask({
               documentID: target.id, layerID: layer.id, imageData: mask, targetBounds: selection.crop,
             });
+            selectLayers(target, chosen);
             commit = true;
           } finally {
             await context.hostControl.resumeHistory(history, commit);
@@ -710,10 +761,11 @@ async function importImage(bytes, selection, generation) {
       } finally {
         app.activeDocument = result;
         await result.closeWithoutSaving();
+        activateDocument(before);
       }
       lap('close');
       return { misaligned, message: 'Đã thêm layer có mask.' + (summary ? ' ' + summary.charAt(0).toUpperCase() + summary.slice(1) + '.' : ''), layerId, timings };
-    }, { commandName: 'InpaintKit: Nhập kết quả' });
+    }, 'InpaintKit: Nhập kết quả', generation?.onWait);
   } finally {
     await file.delete();
   }
@@ -735,6 +787,7 @@ async function run(action) {
   byId('profile-suggestions').hidden = true;
   showStatus('Đang xử lý…');
   try {
+    while (importing) await new Promise(resolve => setTimeout(resolve, 100));
     showStatus(await action());
   } catch (error) {
     console.error('[TTPQ AI Studio]', error);
@@ -749,6 +802,7 @@ async function run(action) {
     renderAccount();
     renderCodex();
     renderAntigravity();
+    renderFlow();
     renderVersion();
   }
 }
@@ -765,6 +819,11 @@ function errorAction(error) {
     if (antigravity) antigravity.signedIn = false;
     updateHeader();
     return { text, action: { label: 'Đăng nhập Google', onClick: startGoogleLogin } };
+  }
+  if (error?.needsFlowLogin) {
+    if (flow) flow.signedIn = false;
+    updateHeader();
+    return { text, action: { label: 'Thiết lập Flow', onClick: () => showSettings(true) } };
   }
   if (error?.connectorMissing) {
     return { text, action: bridge ? { label: 'Mở Connector', onClick: openConnector } : { label: 'Kết nối', onClick: chooseConnectionFolder } };
@@ -812,55 +871,34 @@ function editPrompt(selection, prompt, shadow) {
 }
 
 async function groupVariants(documentId, layerIds) {
-  await core.executeAsModal(async () => {
+  await modalWhenFree(async () => {
     const doc = Array.from(app.documents).find(item => item.id === documentId);
     if (!doc) return;
     const layers = layerIds.map(id => Array.from(doc.layers).find(layer => layer.id === id)).filter(Boolean);
     if (layers.length < 2) return;
-    await doc.createLayerGroup({ name: 'InpaintKit · Biến thể', fromLayers: layers });
-    // The newest variant sits on top; show it and hide the rest for comparison.
-    layers.forEach((layer, index) => { layer.visible = index === layers.length - 1; });
-  }, { commandName: 'InpaintKit: Gom biến thể' });
+    const before = app.activeDocument?.id;
+    const chosen = selectedLayerIds(doc);
+    activateDocument(documentId);
+    try {
+      await doc.createLayerGroup({ name: 'InpaintKit · Biến thể', fromLayers: layers });
+      // The newest variant sits on top; show it and hide the rest for comparison.
+      layers.forEach((layer, index) => { layer.visible = index === layers.length - 1; });
+      selectLayers(doc, chosen);
+    } finally {
+      activateDocument(before);
+    }
+  }, 'InpaintKit: Gom biến thể');
 }
 
-// GPT Image usually returns one image in about 75 s; the bar follows that estimate and holds at 99%
-// until the job really finishes.
-// Nano Banana through Antigravity took 30-50 s in testing.
-function expectedImageMs() {
-  return useAntigravity() ? 50000 : 75000;
+// Typical time for one image; the bar follows it and holds at 99% until the image really arrives.
+function expectedImageMs(provider = currentProvider()) {
+  if (provider === 'flow') return flowSize === 'fast' ? 28000 : 36000;
+  return provider === 'codex' ? 45000 : 50000;
 }
 
 function clock(ms) {
   const seconds = Math.round(ms / 1000);
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-}
-
-function startProgress(images, startedAt) {
-  const bar = byId('progress');
-  const elapsed = byId('elapsed');
-  let done = 0;
-  let imageStart = null;
-  let percent = 0;
-  const render = () => {
-    const share = imageStart === null ? 0 : Math.min(1, (Date.now() - imageStart) / expectedImageMs());
-    percent = Math.max(percent, Math.min(99, Math.floor((done + share) / images * 100)));
-    bar.setAttribute('value', String(percent));
-    bar.value = percent;
-    elapsed.textContent = percent + '% · ' + clock(Date.now() - startedAt);
-  };
-  render();
-  const timer = setInterval(render, 500);
-  return {
-    beginImage(index) { done = index; imageStart = Date.now(); render(); },
-    complete() {
-      clearInterval(timer);
-      percent = 100;
-      bar.setAttribute('value', '100');
-      bar.value = 100;
-      elapsed.textContent = '100% · ' + clock(Date.now() - startedAt);
-    },
-    stop() { clearInterval(timer); },
-  };
 }
 
 function characterBindings(targetIndex) {
@@ -941,24 +979,79 @@ async function showSendPreview() {
   return '';
 }
 
+// Everything the model sees is copied here, so the composer can change while the image is made.
+async function snapshotReferences() {
+  if (references.length > maxReferences) throw new Error('Connector chưa hỗ trợ ảnh tham chiếu. Hãy khởi động lại Connector.');
+  const attachments = [];
+  for (const [index, reference] of references.entries()) {
+    const bytes = await reference.read();
+    if (bytes.byteLength > 8 * 1024 * 1024) throw new Error('Mỗi ảnh tham chiếu tối đa 8 MB: ' + reference.name);
+    attachments.push({ name: 'ref-' + (index + 1) + (/\.png$/i.test(reference.name) ? '.png' : '.jpg'), bytes });
+  }
+  return attachments;
+}
+
+// Other results may land on this area before this one arrives, so remember how it looked.
+// Very large crops are read again at import instead of filling the memory.
+const originalsLimit = 400 * 1024 * 1024;
+
+async function keepOriginal(selection) {
+  const { crop, blend } = selection;
+  if (!blend.align && !blend.colorMatch && !blend.grain) return;
+  const held = tasks.reduce((sum, task) => sum + (task.selection?.original?.data.length ?? 0), 0);
+  if (held + (crop.right - crop.left) * (crop.bottom - crop.top) * 4 > originalsLimit) return;
+  selection.original = await core.executeAsModal(() => readOriginalCrop(selection), { commandName: 'InpaintKit: Đọc ảnh gốc' });
+}
+
+// Reads the document and the panel, then hands the work to the task list.
 async function createImage(edit) {
   const instruction = (byId('prompt').value ?? '').trim();
   const selectionAction = edit ? activeSelectionAction : '';
   const swap = selectionAction === 'swap';
   const fill = selectionAction === 'fill';
   const targetIndex = swap ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
-  if (swap && targetIndex < 0) throw new Error('Chọn profile đích, hoặc bấm “Chọn ảnh…” để lấy ảnh nhân vật từ máy.');
+  if (swap && targetIndex < 0) throw new Error('Chọn profile đích, hoặc bấm “＋ Ảnh” để lấy ảnh nhân vật từ máy.');
   if (!swap && !fill && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
+  if (tasks.filter(taskActive).length >= taskLimit) {
+    throw new Error('Danh sách đã có ' + taskLimit + ' tác vụ chưa xong. Chờ bớt hoặc hủy một tác vụ.');
+  }
   const swapMode = byId('swap-mode').selectedIndex === 1 ? 1 : 0;
   const swapTarget = references[targetIndex];
   if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
+  const session = await findSession();
+  if (session.name !== connectedSession) await checkConnection(session);
   byId('prompt').blur?.();
   const context = Number(byId('context-amount').value) / 100;
   const maskAmount = Number(byId('mask-amount').value);
-  const variantCount = edit ? variantChoice : 1;
   if (edit) await ensureRgbDocument('Sửa vùng chọn');
-  let generation;
-  if (!edit) {
+  const task = {
+    edit, title: edit ? selectionActionLabels[selectionAction] : 'Tạo ảnh mới', instruction, fill,
+    provider: currentProvider(), providerLabel: providerName(),
+    swap: swapTarget ? { key: swapTarget.key, name: swapName(swapTarget), mode: swapMode } : undefined,
+    timing: { capture: 0, model: 0, import: 0 },
+  };
+  let payload;
+  let warning = '';
+  if (edit) {
+    showStatus('Đang đọc vùng chọn…');
+    // Let the panel render before Photoshop takes modal control to read pixels.
+    await new Promise(resolve => setTimeout(resolve, 32));
+    const captureStart = Date.now();
+    const request = await buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, context, maskAmount });
+    task.timing.capture = Date.now() - captureStart;
+    task.selection = request.selection;
+    await keepOriginal(task.selection);
+    task.preview = 'data:image/jpeg;base64,' + request.payload.source;
+    task.documentName = Array.from(app.documents).find(doc => doc.id === request.selection.id)?.name ?? '';
+    const { crop } = request.selection;
+    task.note = 'Vùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' +
+      Math.round(context * 100) + '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px';
+    payload = request.payload;
+    const overlaps = ({ bounds: a }, { bounds: b }) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    if (tasks.some(other => taskActive(other) && other.selection?.id === task.selection.id && overlaps(other.selection, task.selection))) {
+      warning = ' ⚠ Vùng này chồng lên một tác vụ chưa xong; ảnh mới sẽ không thấy kết quả của tác vụ đó.';
+    }
+  } else {
     const ratioIndex = byId('aspect-ratio').selectedIndex;
     const useCanvas = ratioIndex === aspectRatios.length;
     const placeIntoDocument = byId('output-target').selectedIndex === 1;
@@ -966,112 +1059,380 @@ async function createImage(edit) {
       throw new Error('Mở tài liệu Photoshop để dùng tỉ lệ canvas hoặc đặt Smart Object.');
     }
     const document = useCanvas || placeIntoDocument ? app.activeDocument : null;
-    generation = {
+    task.generation = {
       ratio: useCanvas ? [document.width, document.height] : aspectRatios[ratioIndex],
-      exactRatio: !useCanvas,
-      targetId: placeIntoDocument ? document.id : null,
+      exactRatio: !useCanvas, targetId: placeIntoDocument ? document.id : null,
+    };
+    task.documentName = placeIntoDocument ? document.name : '';
+    payload = {
+      prompt: stylePresets.compose(instruction, selectedPreset) + characterBindings(targetIndex),
+      aspectRatio: task.generation.ratio ?? undefined,
     };
   }
-  const startedAt = Date.now();
-  const actions = byId('actions');
-  const jobState = byId('job-state');
-  const title = edit ? selectionActionLabels[selectionAction] : 'Tạo ảnh mới';
-  showStatus('');
-  setStage(edit ? 'Đang đọc vùng chọn…' : 'Đang chuẩn bị yêu cầu…');
-  byId('job-title').textContent = title;
-  actions.hidden = true;
-  actions.style.display = 'none';
-  jobState.hidden = false;
-  jobState.style.display = 'flex';
-  const progress = startProgress(edit ? variantCount : 1, startedAt);
-  const finished = () => {
-    const total = Date.now() - startedAt;
-    progress.complete();
-    return total;
+  const attachments = await snapshotReferences();
+  const roles = payload.referenceRoles ?? references.map(reference => reference.role ?? '');
+  if ((payload.selectionGuide || payload.aspectRatio || roles.some(Boolean)) && !imageGuidance) {
+    throw new Error('Dừng rồi mở lại Connector để dùng bản đồ vùng chọn, vai trò ref hoặc tỉ lệ ảnh.');
+  }
+  task.payload = {
+    type: 'image', ...payload, ...providerSettings(), ...(roles.some(Boolean) ? { referenceRoles: roles } : {}),
+    ...(attachments.length ? { references: attachments.map(file => file.name),
+      files: Object.fromEntries(attachments.map(file => [file.name, file.bytes])) } : {}),
   };
-  try {
-    // Let the panel render before Photoshop takes modal control to read pixels.
-    if (edit) await new Promise(resolve => setTimeout(resolve, 32));
-    const profileBindings = characterBindings(targetIndex);
-    if (!edit) {
-      const prompt = stylePresets.compose(instruction, selectedPreset) + profileBindings;
-      setStage('Đang gửi yêu cầu đến Connector…');
-      progress.beginImage(0);
-      const bytes = await call({ type: 'image', prompt, aspectRatio: generation.ratio ?? undefined, ...providerSettings() });
-      if (cancelRequested) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
-      setStage('Đang nhập ảnh vào Photoshop…');
-      const message = await importImage(bytes, null, generation);
-      const total = finished();
-      rememberRun(instruction, false, total);
-      return { text: '✓ Xong sau ' + clock(total) + ' · ' + message };
-    }
+  addTask(task, edit ? variantChoice : 1);
+  return 'Đã thêm vào danh sách tác vụ. Có thể chọn vùng khác và chạy tiếp.' + warning;
+}
 
-    const timing = { capture: 0, model: 0, import: 0 };
-    const captureStart = Date.now();
-    const { selection, payload } = await buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, context, maskAmount });
-    timing.capture = Date.now() - captureStart;
-    const layerIds = [];
-    let message = '';
-    let stopped = '';
-    let misaligned = false;
-    for (let index = 0; index < variantCount; index++) {
-      if (variantCount > 1) byId('job-title').textContent = title + ' · ' + (index + 1) + '/' + variantCount;
-      setStage('Đang gửi yêu cầu đến Connector…');
-      progress.beginImage(index);
-      let bytes;
-      const callStart = Date.now();
-      try {
-        bytes = await call({ type: 'image', ...payload, ...providerSettings() });
-        timing.model += Date.now() - callStart;
-      } catch (error) {
-        if (!layerIds.length) throw error;
-        stopped = ' Dừng ở biến thể ' + (index + 1) + ': ' + errorMessage(error);
-        break;
+// ---- Task list: several images at once, each with its own copy of the request ----
+// A task is one press of the run button; each variant in it is a unit with its own state:
+//   queued, running (with the model), importing (has bytes, waiting for or using Photoshop),
+//   done, failed (keeps bytes when only the import failed), cancelled
+const taskLimit = 8;
+const finishedTaskLimit = 5;
+let tasks = [];
+let taskCounter = 0;
+let importing = false;
+let importQueue = Promise.resolve();
+let waitingForTasks = 0;
+let exclusiveRunning = 0;
+
+function unitActive(unit) {
+  return unit.state === 'queued' || unit.state === 'running' || unit.state === 'importing';
+}
+
+function taskActive(task) {
+  return !task.settled;
+}
+
+function unitLimit(provider) {
+  // Connectors from before 0.9 run one job at a time.
+  return account?.parallelImages?.[provider] ?? (account?.parallelImages ? 1 : 0);
+}
+
+function addTask(task, count) {
+  task.id = ++taskCounter;
+  task.addedAt = Date.now();
+  task.units = Array.from({ length: count }, () => ({ state: 'queued', stage: '' }));
+  task.settled = false;
+  buildTaskCard(task);
+  tasks.unshift(task);
+  pumpTasks();
+}
+
+// Start whatever fits, oldest task first.
+function pumpTasks() {
+  if (exclusiveRunning) return renderTasks();
+  const running = tasks.flatMap(task => task.units.filter(unit => unit.state === 'running').map(() => task.provider));
+  for (const task of [...tasks].reverse()) {
+    for (const unit of task.units) {
+      if (unit.state !== 'queued') continue;
+      const limit = unitLimit(task.provider);
+      const used = limit ? running.filter(provider => provider === task.provider).length : running.length;
+      if (used >= (limit || 1)) continue;
+      // Flow draws up to four variants in one run, so the request is prepared and sent only once.
+      const batch = task.provider === 'flow' ? task.units.filter(item => item.state === 'queued').slice(0, 4) : [unit];
+      for (const item of batch) {
+        running.push(task.provider);
+        item.state = 'running';
       }
-      if (cancelRequested) {
-        stopped = layerIds.length ? ' Đã hủy các biến thể còn lại.' : '';
-        break;
-      }
-      setStage('Đang khớp màu và đặt layer…');
-      const importStart = Date.now();
-      const result = await importImage(bytes, selection, {
-        layerName: variantCount > 1 ? 'InpaintKit · Biến thể ' + (index + 1) : 'InpaintKit · ' + title,
-      });
-      timing.import += Date.now() - importStart;
-      timing.steps = result.timings;
-      layerIds.push(result.layerId);
-      message = result.message;
-      misaligned ||= result.misaligned;
+      runUnits(task, batch).catch(error => console.error('[TTPQ AI Studio]', error));
     }
-    if (!layerIds.length) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
-    if (layerIds.length > 1) {
-      await groupVariants(selection.id, layerIds);
-      message = 'Đã thêm ' + layerIds.length + ' biến thể vào group "InpaintKit · Biến thể"; bật từng layer để so sánh. ' + message;
-    }
-    const total = finished();
-    rememberRun(instruction, true, total,
-      swapTarget ? { key: swapTarget.key, name: swapName(swapTarget), mode: swapMode } : undefined, fill);
-    const seconds = value => (value / 1000).toFixed(1) + ' s';
-    const crop = selection.crop;
-    console.log('[TTPQ AI Studio] Thời gian', {
-      crop: (crop.right - crop.left) + 'x' + (crop.bottom - crop.top), variants: layerIds.length,
-      capture: timing.capture, model: timing.model, import: timing.import, lastImportSteps: timing.steps,
+  }
+  renderTasks();
+}
+
+async function runUnits(task, units) {
+  const now = Date.now();
+  task.startedAt ??= now;
+  for (const unit of units) Object.assign(unit, { startedAt: now, stage: 'Đang gửi yêu cầu…', error: undefined });
+  // Units of one run are only ever cancelled together.
+  const [lead] = units;
+  try {
+    const payload = task.provider === 'flow' ? { ...task.payload, count: units.length } : task.payload;
+    const result = await call(payload, undefined, {
+      onJob(job) {
+        lead.job = job;
+        if (lead.cancelled) markCancelled(lead);
+      },
+      onPoll(names) {
+        if (lead.cancelled) return;
+        const stage = names.has('delivering') ? 'Đang nhận ảnh…'
+          : names.has('submitted') ? task.providerLabel + ' đang vẽ…'
+          : names.has('connecting') ? ({ antigravity: 'Đang kết nối Antigravity…', flow: 'Đang chuẩn bị trong cửa sổ Flow…' }[task.provider] ?? 'Đang kết nối Codex…')
+          : 'Đang chờ Connector…';
+        for (const unit of units) unit.stage = stage;
+      },
     });
-    const headline = layerIds.length > 1 ? 'Đã thêm ' + layerIds.length + ' biến thể vào group.' : 'Đã thêm layer có mask.';
-    return {
-      text: '✓ Xong sau ' + clock(total) + ' · ' + headline + (stopped ? ' ⚠ Có biến thể lỗi.' : '') +
-        (misaligned ? ' ⚠ Ảnh trả về không khớp khung gốc, xem Chi tiết.' : ''),
-      details: message + stopped + '\n⏱ Đọc vùng chọn ' + seconds(timing.capture) + ' · ' + providerName() + ' ' + seconds(timing.model) +
-        (layerIds.length > 1 ? ' (' + layerIds.length + ' lượt)' : '') + ' · Khớp màu và ghép ' + seconds(timing.import) +
-        '\nVùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' + Math.round(context * 100) +
-        '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px',
-    };
+    const images = Array.isArray(result) ? result : [result];
+    units.forEach((unit, index) => {
+      unit.modelMs = Date.now() - now;
+      unit.bytes = images[index];
+      unit.state = unit.cancelled ? 'cancelled' : unit.bytes ? 'importing' : 'failed';
+      if (unit.state === 'failed') unit.error = new Error('Flow chỉ trả ' + images.length + '/' + units.length + ' ảnh.');
+    });
+  } catch (error) {
+    if (!lead.cancelled) console.error('[TTPQ AI Studio]', error);
+    for (const unit of units) {
+      unit.state = unit.cancelled ? 'cancelled' : 'failed';
+      unit.error = error;
+    }
   } finally {
-    progress.stop();
-    jobState.hidden = true;
-    jobState.style.display = 'none';
-    actions.hidden = false;
-    actions.style.display = 'flex';
+    lead.job = undefined;
+  }
+  for (const unit of units) if (unit.state === 'importing') queueImport(task, unit);
+  settleTask(task);
+  pumpTasks();
+}
+
+// Photoshop does one thing at a time, so results are placed one by one, and never in the
+// middle of something the user started from the panel.
+function whenPhotoshopFree(work) {
+  const turn = importQueue.then(async () => {
+    while (busy && !waitingForTasks) await new Promise(resolve => setTimeout(resolve, 150));
+    importing = true;
+    try {
+      return await work();
+    } finally {
+      importing = false;
+    }
+  });
+  importQueue = turn.catch(() => {});
+  return turn;
+}
+
+function queueImport(task, unit, separately = false) {
+  unit.state = 'importing';
+  unit.stage = 'Chờ đến lượt đưa vào Photoshop…';
+  whenPhotoshopFree(async () => {
+    const start = Date.now();
+    unit.stage = 'Đang đưa vào Photoshop…';
+    renderTasks();
+    const onWait = () => { unit.stage = 'Photoshop đang bận, sẽ tự thử lại…'; };
+    const number = task.units.indexOf(unit) + 1;
+    const result = separately ? await importImage(unit.bytes, null, { ratio: null, targetId: null, onWait })
+      : task.edit ? await importImage(unit.bytes, task.selection, {
+        layerName: 'InpaintKit · ' + (task.units.length > 1 ? 'Biến thể ' + number : task.title), onWait,
+      }) : await importImage(unit.bytes, null, { ...task.generation, onWait });
+    unit.result = typeof result === 'string' ? { message: result } : result;
+    unit.placedAt = Date.now();
+    unit.importMs = unit.placedAt - start;
+    unit.state = 'done';
+    unit.bytes = undefined;
+  }).catch(error => {
+    console.error('[TTPQ AI Studio]', error);
+    unit.state = 'failed';
+    unit.error = error;
+  }).then(() => settleTask(task)).then(renderTasks);
+}
+
+async function settleTask(task) {
+  if (task.settled || task.settling || task.units.some(unitActive)) return;
+  task.settling = true;
+  const done = task.units.filter(unit => unit.state === 'done');
+  const layers = done.filter(unit => unit.result.layerId != null && !unit.grouped)
+    .sort((a, b) => a.placedAt - b.placedAt);
+  if (layers.length > 1) {
+    layers.forEach(unit => { unit.grouped = true; });
+    await whenPhotoshopFree(() => groupVariants(task.selection.id, layers.map(unit => unit.result.layerId)))
+      .catch(error => console.error('[TTPQ AI Studio] Không gom được biến thể:', error));
+  }
+  task.settling = false;
+  task.settled = true;
+  task.duration = Date.now() - (task.startedAt ?? task.addedAt);
+  if (done.length && !task.remembered) {
+    task.remembered = true;
+    rememberRun(task.instruction, task.edit, task.duration, task.swap, task.fill);
+  }
+  const last = task.units.filter(unit => unit.error && unit.state === 'failed').pop();
+  task.failure = last ? errorAction(last.error) : undefined;
+  // A finished task only shows text; let go of its masks and pictures.
+  if (task.units.every(unit => unit.state !== 'failed')) {
+    task.payload = undefined;
+    task.selection = undefined;
+  }
+  const finished = tasks.filter(item => item.settled);
+  for (const old of finished.slice(finishedTaskLimit)) removeTask(old);
+  renderTasks();
+}
+
+function retryTask(task) {
+  for (const unit of task.units) {
+    if (unit.state !== 'failed') continue;
+    if (unit.bytes) queueImport(task, unit);
+    else Object.assign(unit, { state: 'queued', stage: '', cancelled: false, error: undefined });
+  }
+  task.startedAt = undefined;
+  task.settled = false;
+  pumpTasks();
+}
+
+function openTaskImages(task) {
+  task.settled = false;
+  for (const unit of task.units) if (unit.state === 'failed' && unit.bytes) queueImport(task, unit, true);
+  renderTasks();
+}
+
+async function markCancelled(unit) {
+  try {
+    const marker = await unit.job?.createFile('cancel', { overwrite: true });
+    await marker?.write('cancel');
+  } catch (error) {
+    console.warn('[TTPQ AI Studio] Không gửi được yêu cầu hủy:', error);
+  }
+}
+
+function cancelTask(task) {
+  for (const unit of task.units) {
+    if (unit.state === 'queued') unit.state = 'cancelled';
+    else if (unit.state === 'running' && !unit.cancelled) {
+      unit.cancelled = true;
+      unit.stage = 'Đang hủy…';
+      markCancelled(unit);
+    }
+  }
+  settleTask(task);
+  pumpTasks();
+}
+
+function removeTask(task) {
+  tasks = tasks.filter(item => item !== task);
+  task.view.root.remove();
+  renderTasks();
+}
+
+// Used before jobs the Connector runs alone. Imports may go on although the panel is busy.
+async function imageTasksDone() {
+  if (!tasks.some(taskActive)) return;
+  waitingForTasks++;
+  try {
+    let left;
+    while ((left = tasks.filter(taskActive).length)) {
+      const text = 'Chờ ' + left + ' tác vụ ảnh xong rồi mới chạy…';
+      if (byId('status').textContent !== text) showStatus(text);
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  } finally {
+    waitingForTasks--;
+  }
+}
+
+function buildTaskCard(task) {
+  const view = {
+    title: el('span', { class: 'task-title' }), time: el('span', { class: 'task-time' }),
+    stage: el('span', { class: 'task-stage' }), fill: el('div', { class: 'task-bar-fill' }),
+    actions: el('div', { class: 'task-actions' }), details: el('p', { class: 'task-details', hidden: true }),
+  };
+  view.bar = el('div', { class: 'task-bar', 'aria-hidden': 'true' }, view.fill);
+  view.root = el('div', { class: 'task-card', role: 'listitem' },
+    task.preview ? el('img', { class: 'task-image', src: task.preview, alt: '' }) : null,
+    el('div', { class: 'task-body' }, el('div', { class: 'task-head' }, view.title, view.time), view.stage, view.bar, view.actions, view.details));
+  view.details.hidden = true;
+  task.view = view;
+  const list = byId('task-list');
+  list.insertBefore(view.root, list.firstChild ?? null);
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function taskSummary(task) {
+  const of = state => task.units.filter(unit => unit.state === state);
+  const done = of('done');
+  const failed = of('failed');
+  const many = task.units.length > 1;
+  if (!task.settled) {
+    const current = task.units.find(unit => unit.state === 'importing') ?? task.units.find(unit => unit.state === 'running');
+    if (!current) return task.settling ? 'Đang gom biến thể…' : done.length || failed.length ? 'Đang chờ đến lượt…' : 'Đang chờ…';
+    return (many ? (done.length + failed.length) + '/' + task.units.length + ' xong · ' : '') + current.stage;
+  }
+  const parts = [];
+  if (done.length) {
+    const layers = done.filter(unit => unit.result.layerId != null).length;
+    parts.push('✓ ' + (!layers ? done[0].result.message
+      : layers > 1 ? 'Đã thêm ' + layers + ' biến thể vào group.' : 'Đã thêm layer có mask.'));
+  }
+  if (done.some(unit => unit.result.misaligned)) parts.push('⚠ Ảnh trả về không khớp khung gốc, xem Chi tiết.');
+  if (failed.length) {
+    const reason = typeof task.failure === 'string' ? task.failure : task.failure?.text ?? '';
+    parts.push('✗ ' + (many ? failed.length + ' ảnh lỗi: ' : '') + reason);
+  }
+  if (!done.length && !failed.length) parts.push('Đã hủy.');
+  return parts.join(' ');
+}
+
+function taskDetails(task) {
+  const seconds = value => ((value ?? 0) / 1000).toFixed(1) + ' s';
+  const lines = [];
+  if (task.instruction) lines.push('Mô tả: ' + task.instruction);
+  task.units.forEach((unit, index) => {
+    const name = task.units.length > 1 ? 'Biến thể ' + (index + 1) + ': ' : '';
+    if (unit.state === 'done') {
+      lines.push(name + unit.result.message, '⏱ ' + task.providerLabel + ' ' + seconds(unit.modelMs) + ' · Đưa vào Photoshop ' + seconds(unit.importMs));
+    } else if (unit.state === 'failed') lines.push(name + errorMessage(unit.error));
+    else if (unit.state === 'cancelled') lines.push(name + 'đã hủy');
+  });
+  if (task.edit) lines.push('Đọc vùng chọn ' + seconds(task.timing.capture), task.note);
+  return lines.join('\n');
+}
+
+function renderTaskActions(task) {
+  const { view } = task;
+  const failed = task.units.filter(unit => unit.state === 'failed');
+  const cancellable = task.units.some(unit => unit.state === 'queued' || (unit.state === 'running' && !unit.cancelled));
+  const key = [task.settled, cancellable, failed.length, failed.some(unit => unit.bytes), view.details.hidden, task.failure?.action?.label].join();
+  if (view.key === key) return;
+  view.key = key;
+  view.actions.textContent = '';
+  const add = (label, onClick, title) => view.actions.appendChild(cardButton(label, onClick, { title }));
+  if (!task.settled) {
+    if (cancellable) add('✕', () => cancelTask(task), 'Hủy tác vụ');
+    return;
+  }
+  if (failed.length) {
+    const ready = failed.some(unit => unit.bytes);
+    if (task.failure?.action) add(task.failure.action.label, () => { if (!busy) task.failure.action.onClick(); });
+    add(ready ? '↓' : '↻', () => retryTask(task),
+      ready ? 'Ghép lại vào Photoshop · ảnh đã có sẵn, không tốn thêm lượt' : 'Chạy lại · gửi lại đúng ảnh và mô tả lúc đầu');
+    if (ready) add('↗', () => openTaskImages(task), 'Mở ảnh riêng · mở ảnh đã nhận thành tài liệu mới');
+  }
+  add(view.details.hidden ? '⋯' : '▴', () => {
+    view.details.textContent = taskDetails(task);
+    view.details.hidden = !view.details.hidden;
+    renderTasks();
+  }, view.details.hidden ? 'Xem chi tiết' : 'Ẩn chi tiết');
+  add('✕', () => removeTask(task), 'Bỏ khỏi danh sách, không xóa layer');
+}
+
+let taskTimer;
+
+// Cards are built once and then only updated, so buttons keep working while times tick.
+function renderTasks() {
+  byId('tasks').hidden = !tasks.length;
+  const units = tasks.flatMap(task => task.units);
+  const running = units.filter(unit => unit.state === 'running' || unit.state === 'importing').length;
+  const queued = units.filter(unit => unit.state === 'queued').length;
+  setText(byId('task-count'), running || queued
+    ? 'Đang chạy ' + running + (queued ? ' · Chờ ' + queued : '') : 'Tác vụ ảnh');
+  byId('task-clear').hidden = !tasks.some(task => task.settled);
+  for (const task of tasks) {
+    const { view } = task;
+    setText(view.title, [task.title + (task.units.length > 1 ? ' ×' + task.units.length : ''), task.documentName].filter(Boolean).join(' · '));
+    const time = task.settled ? task.duration : task.startedAt ? Date.now() - task.startedAt : null;
+    setText(view.time, time == null ? '' : clock(time));
+    setText(view.stage, taskSummary(task));
+    view.bar.hidden = task.settled;
+    const expected = expectedImageMs(task.provider);
+    const share = task.units.reduce((sum, unit) => sum + (unit.state === 'queued' ? 0
+      : unit.state === 'running' ? Math.min(0.97, (Date.now() - unit.startedAt) / expected) : 1), 0) / task.units.length;
+    view.fill.style.width = Math.min(99, Math.round(share * 100)) + '%';
+    renderTaskActions(task);
+  }
+  const ticking = tasks.some(taskActive);
+  if (ticking && !taskTimer) taskTimer = setInterval(renderTasks, 500);
+  if (!ticking && taskTimer) {
+    clearInterval(taskTimer);
+    taskTimer = undefined;
   }
 }
 
@@ -1729,6 +2090,11 @@ function updateConfigSummary() {
     byId('config-summary').setAttribute('title', 'Nano Banana 3 qua Antigravity CLI');
     return;
   }
+  if (useFlow()) {
+    byId('config-summary').textContent = 'Flow · NB3 · ' + flowSizeLabel() + ' · Cài đặt ›';
+    byId('config-summary').setAttribute('title', 'Nano Banana 3 qua Google Flow, ảnh ' + flowSizeLabel());
+    return;
+  }
   const summary = (model?.label || model?.id || 'Model mặc định') + ' · ' + (effortLabel(effort) || 'Auto');
   byId('config-summary').textContent = summary + ' · Cài đặt ›';
   byId('config-summary').setAttribute('title', summary);
@@ -1926,7 +2292,8 @@ function applyStatus(reply, session) {
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
     pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent),
-    antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
+    flow: Boolean(reply.flow), antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
+    parallelImages: reply.parallelImages ?? null,
   };
   accountTools = reply.accountTools === true;
   connectorState = 'ready';
@@ -1941,6 +2308,7 @@ function applyStatus(reply, session) {
   renderAccount();
   renderCodex();
   renderAntigravity();
+  renderFlow();
   renderVersion();
 }
 
@@ -1959,7 +2327,7 @@ async function checkConnection(session) {
       ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
       : '';
   }
-  if (useAntigravity()) return '';
+  if (currentProvider() !== 'codex') return '';
   return accountTools
     ? { text: 'Chưa đăng nhập ChatGPT.', action: { label: 'Đăng nhập', onClick: () => startLogin('browser') } }
     : 'Connector bản cũ chưa hỗ trợ đăng nhập trong panel. Cập nhật Connector, hoặc chạy probe.mjs login.';
@@ -1974,7 +2342,8 @@ function updateHeader() {
   const label = byId('connection');
   const action = byId('connect');
   const google = useAntigravity();
-  const signedIn = google ? antigravity?.signedIn !== false : account?.auth === 'chatgpt';
+  const flowing = useFlow();
+  const signedIn = flowing ? flow?.signedIn === true : google ? antigravity?.signedIn !== false : account?.auth === 'chatgpt';
   let text;
   let next = '';
   if (connectorState === 'searching') text = providerName() + ' · Đang tìm Connector…';
@@ -1984,6 +2353,10 @@ function updateHeader() {
     text = 'Nano Banana 3 · ' + (!antigravity ? 'Antigravity' : !antigravity.installed ? 'Chưa cài Antigravity CLI'
       : signedIn ? 'Tài khoản Google' : 'Chưa đăng nhập Google');
     if (antigravity?.installed && !signedIn) next = 'Đăng nhập';
+  }
+  else if (flowing) {
+    text = 'Google Flow · ' + (!flow ? 'Chưa kiểm tra' : signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập');
+    if (flow && !signedIn) next = 'Đăng nhập';
   }
   else if (!signedIn) { text = 'GPT Image · Chưa đăng nhập'; next = accountTools ? 'Đăng nhập' : ''; }
   else text = 'GPT Image · ' + planLabel(account.plan);
@@ -2001,20 +2374,35 @@ function useAntigravity() {
   return imageProvider === 'antigravity' && account?.antigravity !== false;
 }
 
+function useFlow() {
+  return imageProvider === 'flow' && account?.flow !== false;
+}
+
+function flowSizeLabel() {
+  return flowSize === 'fast' ? '⚡ 1K' : flowSize.toUpperCase();
+}
+
+function currentProvider() {
+  return useFlow() ? 'flow' : useAntigravity() ? 'antigravity' : 'codex';
+}
+
 function providerName() {
-  return useAntigravity() ? 'Nano Banana 3' : 'GPT Image';
+  return { flow: 'Google Flow', antigravity: 'Nano Banana 3' }[currentProvider()] ?? 'GPT Image';
 }
 
 function providerSettings() {
-  return useAntigravity() ? { provider: 'antigravity' } : { model: modelId || null, effort: effort || null };
+  return { flow: { provider: 'flow', size: flowSize === '2k' ? '2k' : '1k', thinking: flowSize === 'fast' ? 'low' : 'medium' }, antigravity: { provider: 'antigravity' } }[currentProvider()] ??
+    { model: modelId || null, effort: effort || null };
 }
 
 function renderProvider() {
   byId('provider-row').hidden = toolsMode || !account?.antigravity;
+  // Short labels; the full name and what it uses are in the tooltip.
   providerButtons = segmentedControl(byId('provider-buttons'), [
-    { id: 'codex', label: 'GPT Image', title: 'Dùng tài khoản ChatGPT qua Codex' },
-    { id: 'antigravity', label: 'Nano Banana 3', title: 'Dùng tài khoản Google qua Antigravity CLI · ảnh khoảng 1K' },
-  ], useAntigravity() ? 'antigravity' : 'codex', id => {
+    { id: 'codex', label: 'GPT', title: 'GPT Image · tài khoản ChatGPT qua Codex' },
+    { id: 'antigravity', label: 'NB3', title: 'Nano Banana 3 · tài khoản Google qua Antigravity CLI · ảnh khoảng 1K' },
+    ...(account?.flow ? [{ id: 'flow', label: 'Flow', title: 'Nano Banana 3 · Google Flow qua cửa sổ Chrome · 1K/2K · có thể có watermark (thử nghiệm)' }] : []),
+  ], currentProvider(), id => {
     imageProvider = id;
     localStorage.setItem('ttpq.image-provider', id);
     updateHeader();
@@ -2022,7 +2410,84 @@ function renderProvider() {
     updateSubmitLabel();
     renderVariantButtons();
     if (useAntigravity() && !antigravity?.signedIn) loadAntigravity();
+    if (useFlow() && !flow?.signedIn) loadFlow();
   }, { check: false });
+}
+
+// ---- Google Flow: a Chrome window of its own that the user signs in to ----
+async function loadFlow() {
+  if (busy || !account?.flow) return;
+  await run(async () => {
+    flow = await call({ type: 'flow-info' }, await findSession());
+    updateHeader();
+    if (!useFlow() || flow.signedIn) return '';
+    return flow.chrome ? { text: 'Google Flow chưa sẵn sàng.', action: { label: 'Thiết lập Flow', onClick: () => showSettings(true) } }
+      : 'Google Flow cần Google Chrome. Cài Chrome rồi bấm Kiểm tra lại.';
+  });
+}
+
+// The user signs in and allows the connection in Chrome; the panel only opens the right page.
+async function startFlowLogin() {
+  await run(async () => {
+    showStatus('Đang mở cửa sổ Flow… lần đầu cần tải thêm một thành phần nhỏ.');
+    flow = await call({ type: 'flow-login' }, await findSession());
+    flow.signedIn = false;
+    updateHeader();
+    return 'Đăng nhập Google trong cửa sổ Chrome vừa mở tới khi thấy trang Flow, rồi sang bước 2.';
+  });
+}
+
+async function allowFlow() {
+  await run(async () => {
+    flow = { ...await call({ type: 'flow-allow' }, await findSession()), signedIn: false };
+    return 'Trong trang Chrome vừa mở, bật cho phép remote debugging, rồi sang bước 3.';
+  });
+}
+
+async function connectFlow() {
+  await run(async () => {
+    showStatus('Đang kết nối… Chrome sẽ hỏi, bấm cho phép trong cửa sổ Flow.');
+    flow = await call({ type: 'flow-connect' }, await findSession());
+    updateHeader();
+    return flow.signedIn ? '✓ Flow đã sẵn sàng. Để cửa sổ Chrome đó mở khi tạo ảnh.'
+      : 'Đã kết nối được nhưng Flow chưa đăng nhập. Làm lại bước 1, rồi bấm bước 3.';
+  });
+}
+
+function renderFlow() {
+  const card = byId('flow-card');
+  card.textContent = '';
+  card.hidden = !account?.flow || connectorState !== 'ready';
+  if (card.hidden) return;
+  card.appendChild(el('span', { class: 'card-title' }, 'Google Flow (thử nghiệm)'));
+  card.appendChild(el('span', { class: 'card-sub' }, 'Nano Banana 3 bằng hạn mức Flow của gói Google AI. Chạy trong một cửa sổ Chrome riêng, cần để mở khi tạo ảnh.'));
+  if (flow) {
+    card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Tài khoản'),
+      el('span', { class: 'kv-value' }, !flow.chrome ? 'Chưa có Google Chrome' : flow.signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập')));
+  }
+  const sizes = el('div', { class: 'seg-group compact', role: 'radiogroup', 'aria-label': 'Cỡ ảnh Flow' });
+  card.appendChild(el('div', { class: 'row' }, el('span', { class: 'kv-key' }, 'Cỡ ảnh'), sizes));
+  segmentedControl(sizes, [
+    { id: 'fast', label: '⚡ 1K', title: 'Nhanh · ảnh 1K, Thinking Low · yêu cầu phức tạp có thể kém chính xác hơn' },
+    { id: '1k', label: '1K', title: 'Ảnh 1K, Thinking Medium · nhiều lượt mỗi ngày hơn 2K' },
+    { id: '2k', label: '2K', title: 'Ảnh 2K, Thinking Medium · cần gói Google AI' },
+  ], flowSize, id => {
+    flowSize = id;
+    localStorage.setItem('ttpq.flow-size', id);
+    updateConfigSummary();
+  }, { check: false });
+  card.appendChild(el('span', { class: 'card-note' }, 'Google có thể đóng watermark nhìn thấy được tùy khu vực và gói; TTPQ giữ nguyên ảnh Flow trả về. ' +
+    'Ảnh gửi đi và ảnh kết quả được lưu trong dự án “TTPQ AI Studio” trên Flow.'));
+  card.appendChild(el('span', { class: 'card-note warn' }, 'Tự động hóa trang Flow có thể trái điều khoản của Google và khiến tài khoản bị hạn chế.'));
+  if (!flow?.signedIn) {
+    card.appendChild(el('span', { class: 'card-note' }, 'Làm lần lượt: 1. đăng nhập Google; 2. cho phép kết nối trong Chrome (từ bản 144); 3. kết nối và bấm cho phép khi Chrome hỏi.'));
+  }
+  const actions = el('div', { class: 'card-actions' },
+    cardButton('1 · Đăng nhập', startFlowLogin, { disabled: busy, title: 'Mở cửa sổ Chrome của Flow để đăng nhập Google' }),
+    cardButton('2 · Cho phép', allowFlow, { disabled: busy, title: 'Mở trang chrome://inspect/#remote-debugging của Chrome' }),
+    cardButton('3 · Kết nối', connectFlow, { disabled: busy, title: 'Kết nối Connector với cửa sổ Flow' }),
+    cardButton('↻', loadFlow, { disabled: busy, title: 'Kiểm tra lại' }));
+  card.appendChild(actions);
 }
 
 async function loadAntigravity() {
@@ -2213,6 +2678,7 @@ async function openConnector() {
 }
 
 function connectAction() {
+  if (connectorState === 'ready' && useFlow()) return showSettings(true);
   if (connectorState === 'ready' && useAntigravity()) return startGoogleLogin();
   if (connectorState === 'no-folder') return chooseConnectionFolder();
   if (connectorState === 'no-session') return openConnector();
@@ -2331,7 +2797,7 @@ function cardButton(label, onClick, options = {}) {
   const node = el(filled ? 'sp-button' : 'sp-action-button', {
     variant: options.cta ? 'cta' : options.secondary ? 'secondary' : null,
     size: filled ? 's' : null,
-    quiet: !filled || null, title: options.title,
+    quiet: !filled || null, title: options.title, 'aria-label': options.title,
   }, label);
   node.addEventListener('click', () => { if (!node.disabled) onClick(); });
   node.disabled = Boolean(options.disabled);
@@ -2876,6 +3342,7 @@ byId('edit').addEventListener('click', () => setMode(true));
 byId('generate').addEventListener('click', () => setMode(false));
 byId('tools').addEventListener('click', () => setMode(false, true));
 byId('preview-send').addEventListener('click', () => run(showSendPreview));
+byId('task-clear').addEventListener('click', () => { for (const task of tasks.filter(item => item.settled)) removeTask(task); });
 byId('send-preview-close').addEventListener('click', closeSendPreview);
 byId('submit').addEventListener('click', () => run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode)));
 for (const [id, key, fallback] of [
@@ -3396,8 +3863,10 @@ byId('swap-mode').addEventListener('change', updateSwapHint);
 let variantChoice = 1;
 let variantButtons = [];
 let providerButtons = [];
-let imageProvider = localStorage.getItem('ttpq.image-provider') === 'antigravity' ? 'antigravity' : 'codex';
+let imageProvider = ['antigravity', 'flow'].find(id => id === localStorage.getItem('ttpq.image-provider')) ?? 'codex';
 let antigravity = null;
+let flow = null;
+let flowSize = ['fast', '1k'].find(id => id === localStorage.getItem('ttpq.flow-size')) ?? '2k';
 
 function updatePromptComposer() {
   const swap = activeSelectionAction === 'swap';
@@ -3446,12 +3915,13 @@ function updateSubmitLabel() {
   }
   const base = editMode ? selectionActionLabels[activeSelectionAction] : 'Tạo ảnh mới';
   byId('submit').textContent = editMode && variantChoice > 1 ? base + ' ×' + variantChoice : base;
-  byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs() * (editMode ? variantChoice : 1));
+  const limit = unitLimit(currentProvider()) || 1;
+  byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs() * (useFlow() ? 1 : Math.ceil((editMode ? variantChoice : 1) / limit)));
 }
 
 function renderVariantButtons() {
   variantButtons = segmentedControl(byId('variant-buttons'), [1, 2, 3, 4].map(count => ({
-    id: count, label: String(count), title: count === 1 ? '1 ảnh' : count + ' ảnh · ' + count + ' lượt ' + providerName(),
+    id: count, label: String(count), title: count === 1 ? '1 ảnh' : count + ' ảnh · ' + (useFlow() ? 'tạo cùng lúc trong một lượt ' : count + ' lượt ') + providerName(),
   })), variantChoice, count => {
     variantChoice = count;
     updateSubmitLabel();
@@ -3543,6 +4013,6 @@ run(async () => {
     }
     throw error;
   }
-}).then(() => useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
+}).then(() => useFlow() ? loadFlow() : useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
 setInterval(refreshConnection, 15_000);
 setInterval(refreshSelectionSize, 350);

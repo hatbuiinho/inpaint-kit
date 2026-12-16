@@ -1,5 +1,12 @@
 # Thay đổi
 
+## 0.9.0
+- Chạy nhiều tác vụ ảnh cùng lúc: bấm chạy xong là chọn được vùng khác hoặc tài liệu khác ngay. Mỗi lần bấm là một dòng trong danh sách tác vụ, hủy hoặc chạy lại riêng được. GPT Image chạy tối đa 3 ảnh song song; Nano Banana và Flow chạy lần lượt.
+- Ảnh xong được đặt vào đúng tài liệu gốc, giữ nguyên tài liệu và layer đang chọn. Photoshop bận thì panel tự thử lại; tài liệu đã đóng thì ảnh vẫn giữ để mở riêng.
+- Thêm Google Flow (thử nghiệm): tạo ảnh Nano Banana 3 bằng hạn mức Flow của gói Google AI, cỡ ⚡ 1K, 1K hoặc 2K, 2–4 biến thể trong một lượt. Cần Google Chrome 144 trở lên; thiết lập ba bước trong Cài đặt → Google Flow.
+- Lưu ý khi dùng Flow: ảnh có thể có watermark của Google tùy khu vực và gói; tự động hóa trang Flow có thể trái điều khoản của Google và khiến tài khoản bị hạn chế. Chưa thử Flow trên Windows.
+- Nhãn gọn hơn: GPT, NB3, Flow, ✦ Fill, ⇄ Nhân vật và các nút icon trong danh sách tác vụ. Di chuột lên để xem tên đầy đủ.
+
 ## 0.8.4
 - Sửa lỗi kết quả bị lệch khi vùng chọn lớn: plugin cắt nhầm phần khác của trang để gửi đi. Chép ảnh và ảnh tham chiếu lấy từ Photoshop cũng được sửa theo.
 - Thêm nút "Xem ảnh sẽ gửi" cạnh nút Sửa vùng chọn: xem ảnh gốc đã cắt, bản đồ vùng sửa và ảnh tham chiếu, không tốn lượt tạo ảnh.

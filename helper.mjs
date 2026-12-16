@@ -11,6 +11,7 @@ import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginI
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
 import { antigravityImage, antigravityInfo, antigravityInstall, antigravityLogin } from './antigravity.mjs';
+import { disconnect as disconnectFlow, flowAllow, flowConnect, flowImage, flowInfo, flowLogin } from './flow.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -26,7 +27,13 @@ const referenceRoleGuidance = new Map([
   ['lighting', 'follow the color palette, lighting, and mood, not the layout'],
   ['style', 'follow the visual treatment and texture, not the subject or layout'],
 ]);
-let active;
+// Image jobs run side by side up to these limits. Antigravity's image quota is small and Flow is one
+// browser page, so those go one at a time.
+const parallelImages = { codex: 3, antigravity: 1, flow: 1 };
+// Short jobs that may run next to images, one at a time. Everything else (sign-in, updates,
+// Codex · Photoshop…) changes shared state and runs alone.
+const lightJobs = new Set(['status', 'codex-info', 'app-info', 'antigravity-info', 'flow-info', 'diagnostics', 'copy-image']);
+const running = new Map(); // job folder name -> { kind, directory, controller, done }
 let scanning = false;
 let stopping = false;
 
@@ -114,11 +121,13 @@ async function prepareImage(payload, directory, workspace) {
 async function handle(directory, signal) {
   let workspace;
   let reply;
+  let provider;
   try {
     const requestFile = join(directory, 'request.json');
     const info = await lstat(requestFile);
     if (!info.isFile() || info.size > maxBody) throw new Error('Yêu cầu không hợp lệ hoặc ảnh quá lớn.');
     const payload = JSON.parse(await readFile(requestFile, 'utf8'));
+    provider = payload?.provider;
     job: {
     const status = payload?.type === 'status';
     if (accountJobs.has(payload?.type)) {
@@ -139,6 +148,10 @@ async function handle(directory, signal) {
     if (payload?.type === 'antigravity-info') { reply = await antigravityInfo(); break job; }
     if (payload?.type === 'antigravity-install') { reply = await antigravityInstall(signal); break job; }
     if (payload?.type === 'antigravity-login') { reply = await antigravityLogin(); break job; }
+    if (payload?.type === 'flow-info') { reply = await flowInfo(); break job; }
+    if (payload?.type === 'flow-login') { reply = await flowLogin(signal); break job; }
+    if (payload?.type === 'flow-allow') { reply = await flowAllow(); break job; }
+    if (payload?.type === 'flow-connect') { reply = await flowConnect(signal); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
@@ -151,16 +164,24 @@ async function handle(directory, signal) {
 
     workspace = await mkdtemp(join(tmpdir(), 'inpaintkit-job-'));
     if (!status) await writeFile(join(directory, 'connecting'), '');
-    if (!status && payload.provider === 'antigravity') {
+    if (!status && (payload.provider === 'antigravity' || payload.provider === 'flow')) {
+      const flow = payload.provider === 'flow';
       const { prompt, source, guide, references } = await prepareImage(payload, directory, workspace);
-      const image = await antigravityImage({
+      const result = await (flow ? flowImage : antigravityImage)({
+        ...(flow ? {
+          size: payload.size === '1k' ? '1k' : '2k', thinking: payload.thinking === 'low' ? 'Low' : 'Medium',
+          count: [2, 3, 4].includes(payload.count) ? payload.count : 1,
+        } : {}),
         workspace, prompt, images: [source, guide, ...references].filter(Boolean), ratio: payload.aspectRatio ?? [1, 1], signal,
         onStarted: () => { void writeFile(join(directory, 'submitted'), '').catch(() => {}); },
       });
       signal.throwIfAborted();
       await writeFile(join(directory, 'delivering'), '');
-      await writeFile(join(directory, 'result.png'), image, { mode: 0o600 });
-      reply = { image: true };
+      const pictures = flow ? result : [result];
+      for (const [index, picture] of pictures.entries()) {
+        await writeFile(join(directory, index ? 'result-' + (index + 1) + '.png' : 'result.png'), picture, { mode: 0o600 });
+      }
+      reply = { image: true, count: pictures.length };
       break job;
     }
     reply = await withCodex(workspace, async ({ request, imageTurn }) => {
@@ -199,7 +220,8 @@ async function handle(directory, signal) {
     }, signal);
     }
   } catch (error) {
-    reply = { error: error.message, needsLogin: !error.needsGoogleLogin && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true };
+    reply = { error: error.message, needsLogin: !error.needsGoogleLogin && !['antigravity', 'flow'].includes(provider) && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true,
+      needsFlowLogin: error.needsFlowLogin === true };
   } finally {
     if (workspace) await rm(workspace, { recursive: true, force: true }).catch(console.error);
   }
@@ -265,6 +287,8 @@ async function statusReply(request, account) {
     photoshopAgent: true,
     antigravity: true,
     antigravityInstall: true,
+    flow: true,
+    parallelImages,
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
     imageGuidance: true,
@@ -426,6 +450,26 @@ function restartConnector() {
   child.unref();
 }
 
+async function jobKind(directory) {
+  try {
+    const file = join(directory, 'request.json');
+    if ((await lstat(file)).size > maxBody) return 'light'; // handle() refuses it
+    const payload = JSON.parse(await readFile(file, 'utf8'));
+    if (payload?.type === 'image') return Object.hasOwn(parallelImages, payload.provider) ? payload.provider : 'codex';
+    return lightJobs.has(payload?.type) ? 'light' : 'exclusive';
+  } catch {
+    return 'light';
+  }
+}
+
+function mayStart(kind, exclusiveWaiting) {
+  const kinds = [...running.values()].map(job => job.kind);
+  if (kind === 'exclusive') return kinds.length === 0;
+  if (kinds.includes('exclusive')) return false;
+  if (kind === 'light') return !kinds.includes('light');
+  return !exclusiveWaiting && kinds.filter(other => other === kind).length < parallelImages[kind];
+}
+
 async function scan() {
   if (scanning || stopping) return;
   scanning = true;
@@ -434,21 +478,30 @@ async function scan() {
       void shutdown();
       return;
     }
-    if (active) {
-      if (await exists(join(active.directory, 'cancel'))) {
-        active.controller.abort(new Error('Đã hủy tác vụ.'));
+    for (const job of running.values()) {
+      if (!job.controller.signal.aborted && await exists(join(job.directory, 'cancel'))) {
+        job.controller.abort(new Error('Đã hủy tác vụ.'));
       }
-      return;
     }
-    for (const entry of await readdir(bridge, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !/^job-[a-z0-9-]+$/.test(entry.name)) continue;
-      const directory = join(bridge, entry.name);
+    // Names start with the time the panel made them, so this is first come, first served.
+    const names = (await readdir(bridge, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory() && /^job-[a-z0-9-]+$/.test(entry.name)).map(entry => entry.name).sort();
+    let exclusiveWaiting = false;
+    for (const name of names) {
+      if (running.has(name)) continue;
+      const directory = join(bridge, name);
       if (!(await exists(join(directory, 'ready'))) || await exists(join(directory, 'response.json'))) continue;
+      const cancelled = await exists(join(directory, 'cancel'));
+      const kind = await jobKind(directory);
+      if (!cancelled && !mayStart(kind, exclusiveWaiting)) {
+        // Images that came later must not keep an exclusive job waiting forever.
+        if (kind === 'exclusive') exclusiveWaiting = true;
+        continue;
+      }
       const controller = new AbortController();
-      if (await exists(join(directory, 'cancel'))) controller.abort(new Error('Đã hủy tác vụ.'));
-      const done = handle(directory, controller.signal).catch(console.error).finally(() => { active = undefined; });
-      active = { directory, controller, done };
-      break;
+      if (cancelled) controller.abort(new Error('Đã hủy tác vụ.'));
+      const done = handle(directory, controller.signal).catch(console.error).finally(() => running.delete(name));
+      running.set(name, { kind: cancelled ? 'cancelled' : kind, directory, controller, done });
     }
   } finally {
     scanning = false;
@@ -469,8 +522,9 @@ async function shutdown() {
   clearInterval(timer);
   clearInterval(heartbeatTimer);
   while (scanning) await new Promise(resolve => setTimeout(resolve, 20));
-  active?.controller.abort(new Error('Helper đã dừng.'));
-  await active?.done;
+  for (const job of running.values()) job.controller.abort(new Error('Helper đã dừng.'));
+  void disconnectFlow(); // an open connection would keep this process alive
+  await Promise.all([...running.values()].map(job => job.done));
   await heartbeatTask;
   await rm(bridge, { recursive: true, force: true }).catch(console.error);
 }

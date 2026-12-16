@@ -60,6 +60,20 @@
     #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #provider-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
     #submit { width: 100%; }
     #job-state { display: flex; flex-direction: column; padding: 7px 9px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
+    #tasks[hidden], #task-clear[hidden], .task-bar[hidden], .task-details[hidden] { display: none; }
+    #tasks { margin-top: 8px; }
+    #task-count { flex: 1; }
+    .task-card { display: flex; flex-direction: row; margin-top: 5px; padding: 6px 8px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
+    .task-image { flex-shrink: 0; width: 40px; height: 40px; margin-right: 8px; object-fit: cover; border-radius: 4px; background: #3b3c43; }
+    .task-body { flex: 1; min-width: 0; }
+    .task-head { display: flex; flex-direction: row; }
+    .task-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+    .task-time { flex-shrink: 0; margin-left: 6px; color: #c3c6d0; }
+    .task-stage { display: block; margin-top: 2px; font-size: 11px; color: #c3c6d0; }
+    .task-bar { height: 3px; margin-top: 5px; border-radius: 2px; background: #41434a; }
+    .task-bar-fill { width: 0; height: 3px; border-radius: 2px; background: #4b9cf5; }
+    .task-actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 3px; }
+    .task-details { margin: 4px 0 0; font-size: 11px; color: #a9adb8; white-space: pre-wrap; }
     #job-title { flex: 1; min-width: 0; font-weight: 600; }
     #elapsed, #cancel { flex-shrink: 0; margin-left: 6px; white-space: nowrap; }
     #elapsed { font-variant-numeric: tabular-nums; }
@@ -322,6 +336,7 @@
       </div>
       <div id="account-card" class="section" aria-live="polite"></div>
       <div id="antigravity-card" class="section" aria-live="polite" hidden></div>
+      <div id="flow-card" class="section" aria-live="polite" hidden></div>
       <div id="codex-card" class="section" aria-live="polite"></div>
       <div id="version-card" class="section" aria-live="polite"></div>
       <div id="model-card" class="section">
@@ -428,8 +443,8 @@
   <div class="panel-footer" role="region" aria-label="Soạn và chạy tác vụ ảnh">
     <div id="prompt-grip" role="separator" aria-orientation="horizontal" aria-label="Kéo lên/xuống để đổi chiều cao ô mô tả" title="Kéo lên/xuống để đổi chiều cao · Nhấp đúp để đặt lại"></div>
     <div id="selection-actions" class="chip-row" role="group" aria-label="Tác vụ nhanh">
-      <sp-action-button id="fill-action" class="chip" aria-pressed="false">Generative fill</sp-action-button>
-      <sp-action-button id="swap-action" class="chip" aria-pressed="false" aria-expanded="false" aria-controls="character-swap">Đổi nhân vật…</sp-action-button>
+      <sp-action-button id="fill-action" class="chip" aria-pressed="false" title="Generative fill · điền hoặc mở rộng cảnh">✦ Fill</sp-action-button>
+      <sp-action-button id="swap-action" class="chip" aria-pressed="false" aria-expanded="false" aria-controls="character-swap" title="Đổi nhân vật trong vùng chọn">⇄ Nhân vật</sp-action-button>
     </div>
     <div id="character-swap" hidden>
       <sp-dropdown id="swap-mode" aria-label="Phạm vi đổi nhân vật">
@@ -443,8 +458,8 @@
       </sp-dropdown>
       <div class="chip-row">
         <img id="swap-preview" class="profile-thumbnail" alt="Ảnh profile đích" hidden>
-        <sp-action-button id="swap-add-file" class="chip" title="Chọn ảnh nhân vật PNG hoặc JPG từ máy">Chọn ảnh…</sp-action-button>
-        <sp-action-button id="swap-add-layer" class="chip" title="Dùng layer đang chọn trong Photoshop làm ảnh nhân vật">Từ layer đang chọn</sp-action-button>
+        <sp-action-button id="swap-add-file" class="chip" title="Chọn ảnh nhân vật PNG hoặc JPG từ máy">＋ Ảnh</sp-action-button>
+        <sp-action-button id="swap-add-layer" class="chip" title="Dùng layer đang chọn trong Photoshop làm ảnh nhân vật">＋ Layer</sp-action-button>
       </div>
       <p id="swap-hint" class="hint"></p>
     </div>
@@ -453,7 +468,7 @@
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
     <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>
     <div id="provider-row" class="row" hidden>
-      <span class="field-label" id="provider-label">Model ảnh</span>
+      <span class="field-label" id="provider-label">Model</span>
       <div id="provider-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="provider-label"></div>
     </div>
     <div id="variant-row" class="row">
@@ -472,6 +487,13 @@
       </div>
       <p id="send-preview-info" class="hint"></p>
       <div id="send-preview-images"></div>
+    </div>
+    <div id="tasks" hidden>
+      <div class="row">
+        <span id="task-count" class="field-label" role="status">Tác vụ ảnh</span>
+        <sp-action-button id="task-clear" quiet hidden title="Bỏ các tác vụ đã xong khỏi danh sách, không xóa layer">Dọn mục đã xong</sp-action-button>
+      </div>
+      <div id="task-list" role="list"></div>
     </div>
     <div id="job-state" hidden style="display: none">
       <div class="row">
