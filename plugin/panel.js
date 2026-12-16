@@ -320,9 +320,56 @@ async function saveSelectionChannel(doc) {
   }
 }
 
-// Photoshop trims empty margins. Read at document resolution so the trimmed
-// pixels can be placed back in the exact crop before generating the JPEG.
-async function encodeTransparentCrop(pixels, crop) {
+// Box average, with colors weighted by alpha so empty pixels do not bleed in.
+function shrinkPixels(source, width, height, components, outWidth, outHeight) {
+  const out = new Uint8Array(outWidth * outHeight * components);
+  for (let y = 0, to = 0; y < outHeight; y++) {
+    const fromY = Math.floor(y * height / outHeight);
+    const toY = Math.floor((y + 1) * height / outHeight);
+    for (let x = 0; x < outWidth; x++, to += components) {
+      const fromX = Math.floor(x * width / outWidth);
+      const toX = Math.floor((x + 1) * width / outWidth);
+      let red = 0, green = 0, blue = 0, weight = 0;
+      for (let sy = fromY; sy < toY; sy++) {
+        for (let from = (sy * width + fromX) * components, sx = fromX; sx < toX; sx++, from += components) {
+          const alpha = components === 4 ? source[from + 3] : 255;
+          red += source[from] * alpha; green += source[from + 1] * alpha; blue += source[from + 2] * alpha;
+          weight += alpha;
+        }
+      }
+      if (weight) {
+        out[to] = Math.round(red / weight); out[to + 1] = Math.round(green / weight); out[to + 2] = Math.round(blue / weight);
+      }
+      if (components === 4) out[to + 3] = Math.round(weight / ((toX - fromX) * (toY - fromY)));
+    }
+  }
+  return out;
+}
+
+// Never ask getPixels to crop and shrink at once (sourceBounds + targetSize): when Photoshop
+// answers from a reduced cache level it also divides the crop's position by that level, and
+// returns another part of the document. Read at document resolution and shrink here instead.
+async function readPixels(options, maxSide) {
+  const pixels = await imaging.getPixels(options);
+  const { width, height, components } = pixels.imageData;
+  const scale = maxSide / Math.max(width, height);
+  if (scale >= 1) return pixels;
+  try {
+    if (components !== 3 && components !== 4) throw new Error('Không đọc được dữ liệu RGB của ảnh.');
+    const size = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+    const source = await pixels.imageData.getData({ chunky: true });
+    const imageData = await createImageData(shrinkPixels(source, width, height, components, size.width, size.height), {
+      ...size, components, chunky: true, colorSpace: 'RGB', colorProfile: profile,
+    });
+    return { imageData, sourceBounds: pixels.sourceBounds, level: pixels.level };
+  } finally {
+    pixels.imageData.dispose();
+  }
+}
+
+// Photoshop trims empty margins, so the pixels are placed back in the exact crop
+// before generating the JPEG. transparency stays undefined for a fully opaque crop.
+async function encodeCrop(pixels, crop) {
   const { left, top, right, bottom } = pixels.sourceBounds;
   const { width, height, components } = pixels.imageData;
   if (pixels.level || width !== right - left || height !== bottom - top ||
@@ -338,6 +385,7 @@ async function encodeTransparentCrop(pixels, crop) {
   const source = await pixels.imageData.getData({ chunky: true });
   const rgb = new Uint8Array(outWidth * outHeight * 3);
   const transparency = new Uint8Array(cropWidth * cropHeight);
+  let transparent = false;
   // Average into the model crop and track transparency at document resolution
   // so feathering can keep empty canvas fully covered.
   for (let y = 0; y < outHeight; y++) {
@@ -356,6 +404,7 @@ async function encodeTransparentCrop(pixels, crop) {
           const alpha = inside ? (components === 4 ? source[offset + 3] : 255) : 0;
           const index = sy * cropWidth + sx;
           transparency[index] = 255 - alpha;
+          if (alpha !== 255) transparent = true;
           const matte = 128 * (255 - alpha);
           red += alpha ? source[offset] * alpha + matte : matte;
           green += alpha ? source[offset + 1] * alpha + matte : matte;
@@ -373,13 +422,13 @@ async function encodeTransparentCrop(pixels, crop) {
     width: outWidth, height: outHeight, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
   });
   try {
-    return { square: await encodeSquareCrop(imageData), transparency };
+    return { square: await encodeSquareCrop(imageData), transparency: transparent ? transparency : undefined };
   } finally {
     imageData.dispose();
   }
 }
 
-async function captureSelection({ withGuide, context, maskAmount }) {
+async function captureSelection({ withGuide, context, maskAmount, keepSelection = true }) {
   return core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở ảnh cần sửa trong Photoshop.');
     const doc = app.activeDocument;
@@ -429,33 +478,13 @@ async function captureSelection({ withGuide, context, maskAmount }) {
       documentID: doc.id, sourceBounds: crop,
       colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: false,
     };
-    const preview = await imaging.getPixels({
-      ...pixelOptions,
-      targetSize: cropWidth >= cropHeight
-        ? { width: Math.min(side, modelInputSide) }
-        : { height: Math.min(side, modelInputSide) },
-    });
-    let transparent;
+    const pixels = await imaging.getPixels(pixelOptions);
     let square;
     let transparency;
     try {
-      const scale = 2 ** (preview.level ?? 0);
-      transparent = Object.keys(crop).some(key => Math.abs(preview.sourceBounds[key] * scale - crop[key]) >= scale);
-      if (!transparent && preview.imageData.components === 4) {
-        const rgba = await preview.imageData.getData({ chunky: true });
-        for (let index = 3; index < rgba.length && !transparent; index += 4) transparent = rgba[index] !== 255;
-      }
-      if (!transparent) square = await encodeSquareCrop(preview.imageData);
+      ({ square, transparency } = await encodeCrop(pixels, crop));
     } finally {
-      preview.imageData.dispose();
-    }
-    if (transparent) {
-      const pixels = await imaging.getPixels(pixelOptions);
-      try {
-        ({ square, transparency } = await encodeTransparentCrop(pixels, crop));
-      } finally {
-        pixels.imageData.dispose();
-      }
+      pixels.imageData.dispose();
     }
     const x = Math.round(100 * (square.left + (bounds.left + bounds.right - 2 * left) * square.width / (2 * cropWidth)) / square.side);
     const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
@@ -463,8 +492,8 @@ async function captureSelection({ withGuide, context, maskAmount }) {
       id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage, transparency,
       selectionWidth: width, selectionHeight: height,
     };
-    if (withGuide || transparent) selection.guide = await encodeSelectionGuide(selection);
-    await saveSelectionChannel(doc);
+    if (withGuide || transparency) selection.guide = await encodeSelectionGuide(selection);
+    if (keepSelection) await saveSelectionChannel(doc);
     return selection;
   }, { commandName: 'InpaintKit: Đọc vùng chọn' });
 }
@@ -602,6 +631,7 @@ async function importImage(bytes, selection, generation) {
       if (!selection) return importGeneration(file, generation, context);
       let layerId;
       let summary = '';
+      let misaligned = false;
       const timings = {};
       let mark = Date.now();
       const lap = name => { const now = Date.now(); timings[name] = now - mark; mark = now; };
@@ -644,6 +674,7 @@ async function importImage(bytes, selection, generation) {
             }
           }
           summary = colorMatch.describeReport(report);
+          misaligned = Boolean(report.misaligned);
           Object.assign(timings, report.timings);
           mark = Date.now();
           mask = await createImageData(coverage, {
@@ -681,7 +712,7 @@ async function importImage(bytes, selection, generation) {
         await result.closeWithoutSaving();
       }
       lap('close');
-      return { message: 'Đã thêm layer có mask.' + (summary ? ' ' + summary.charAt(0).toUpperCase() + summary.slice(1) + '.' : ''), layerId, timings };
+      return { misaligned, message: 'Đã thêm layer có mask.' + (summary ? ' ' + summary.charAt(0).toUpperCase() + summary.slice(1) + '.' : ''), layerId, timings };
     }, { commandName: 'InpaintKit: Nhập kết quả' });
   } finally {
     await file.delete();
@@ -691,7 +722,7 @@ async function importImage(bytes, selection, generation) {
 async function run(action) {
   if (busy) return;
   busy = true;
-  const buttons = ['connect', 'edit', 'generate', 'submit', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
+  const buttons = ['connect', 'edit', 'generate', 'submit', 'preview-send', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
     'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
@@ -832,6 +863,84 @@ function startProgress(images, startedAt) {
   };
 }
 
+function characterBindings(targetIndex) {
+  const profiles = references.flatMap((reference, index) => index !== targetIndex && reference.character && reference.role === 'subject'
+    ? [JSON.stringify(reference.character) + ' uses Reference ' + (index + 1) + ' for character identity, distinguishing features, clothing, and visible head-to-body proportions. Do not use the profile image for framing or overall scale.']
+    : []);
+  return profiles.length ? '\n\nCharacter profile bindings:\n' + profiles.join('\n') : '';
+}
+
+// Everything an edit sends to the model; the preview shows the result of this same function.
+async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, context, maskAmount, keepSelection }) {
+  const softenEdges = byId('edge-blend').checked;
+  const shadow = !swapTarget && Boolean(instruction) && byId('cast-shadow').checked;
+  let selection;
+  try {
+    selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection });
+  } catch (error) {
+    throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
+  }
+  const request = swapTarget
+    ? characterSwapPrompt(instruction, swapName(swapTarget), targetIndex + 1, swapMode)
+    : selectionEditPrompt(instruction, fill);
+  const canvasContext = selection.transparency
+    ? (fill ? transparentCanvasPrompt + ' Lấp phần trống nằm trong vùng chỉnh sửa và nối liền với ảnh gốc. ' : transparentCanvasPrompt + ' ')
+    : '';
+  const prompt = stylePresets.compose(request, swapTarget || !instruction ? '' : selectedPreset) +
+    (instruction || swapTarget ? characterBindings(targetIndex) : '');
+  const opaque = !selection.transparency;
+  selection.blend = {
+    colorMatch: opaque && byId('color-match').checked,
+    align: opaque && byId('align-result').checked,
+    grain: opaque && byId('grain-match').checked,
+    soften: softenEdges
+      ? Math.min(24, Math.floor(Math.min(selection.selectionWidth, selection.selectionHeight) * 0.035)) : 0,
+  };
+  const payload = {
+    source: selection.square.source,
+    selectionGuide: selection.guide,
+    prompt: editPrompt(selection, canvasContext + prompt, shadow),
+    // The swap prompt defines exactly which traits to take from the target profile.
+    ...(swapTarget ? { referenceRoles: references.map((ref, index) => index === targetIndex ? '' : ref.role ?? '') } : {}),
+  };
+  return { selection, payload };
+}
+
+// ---- "Xem ảnh sẽ gửi": the exact pictures of the next edit, without spending a run ----
+function closeSendPreview() {
+  byId('send-preview').hidden = true;
+  byId('send-preview-images').textContent = '';
+}
+
+async function showSendPreview() {
+  closeSendPreview();
+  const instruction = (byId('prompt').value ?? '').trim();
+  const targetIndex = activeSelectionAction === 'swap' ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
+  const { selection, payload } = await buildEditRequest({
+    instruction, targetIndex, fill: activeSelectionAction === 'fill', swapTarget: references[targetIndex],
+    swapMode: byId('swap-mode').selectedIndex === 1 ? 1 : 0,
+    context: Number(byId('context-amount').value) / 100, maskAmount: Number(byId('mask-amount').value),
+    keepSelection: false,
+  });
+  const images = [{ src: 'data:image/jpeg;base64,' + payload.source, label: 'Ảnh gốc' }];
+  if (payload.selectionGuide) {
+    images.push({ src: 'data:image/jpeg;base64,' + payload.selectionGuide, label: 'Bản đồ vùng sửa (trắng = được sửa)' });
+  }
+  references.forEach((ref, index) => images.push({ src: ref.preview, label: 'Tham chiếu ' + (index + 1) + ': ' + ref.name }));
+  const list = byId('send-preview-images');
+  images.forEach(({ src, label }, index) => {
+    const caption = (index + 1) + ' · ' + label;
+    list.appendChild(el('div', { class: 'send-image' },
+      src ? el('img', { src, alt: caption }) : null, el('span', { class: 'card-sub' }, caption)));
+  });
+  const { crop } = selection;
+  byId('send-preview-info').textContent = images.length + ' ảnh · vùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) +
+    ' px, từ điểm (' + crop.left + ', ' + crop.top + ') · gửi ở ' + selection.square.side + '×' + selection.square.side +
+    ' px. Đổi vùng chọn hoặc cài đặt thì bấm xem lại.';
+  byId('send-preview').hidden = false;
+  return '';
+}
+
 async function createImage(edit) {
   const instruction = (byId('prompt').value ?? '').trim();
   const selectionAction = edit ? activeSelectionAction : '';
@@ -844,9 +953,6 @@ async function createImage(edit) {
   const swapTarget = references[targetIndex];
   if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
   byId('prompt').blur?.();
-  const withGuide = byId('selection-guide').checked;
-  const softenEdges = byId('edge-blend').checked;
-  const shadow = !swap && Boolean(instruction) && byId('cast-shadow').checked;
   const context = Number(byId('context-amount').value) / 100;
   const maskAmount = Number(byId('mask-amount').value);
   const variantCount = edit ? variantChoice : 1;
@@ -886,10 +992,7 @@ async function createImage(edit) {
   try {
     // Let the panel render before Photoshop takes modal control to read pixels.
     if (edit) await new Promise(resolve => setTimeout(resolve, 32));
-    const profiles = references.flatMap((reference, index) => index !== targetIndex && reference.character && reference.role === 'subject'
-      ? [JSON.stringify(reference.character) + ' uses Reference ' + (index + 1) + ' for character identity, distinguishing features, clothing, and visible head-to-body proportions. Do not use the profile image for framing or overall scale.']
-      : []);
-    const profileBindings = profiles.length ? '\n\nCharacter profile bindings:\n' + profiles.join('\n') : '';
+    const profileBindings = characterBindings(targetIndex);
     if (!edit) {
       const prompt = stylePresets.compose(instruction, selectedPreset) + profileBindings;
       setStage('Đang gửi yêu cầu đến Connector…');
@@ -903,41 +1006,14 @@ async function createImage(edit) {
       return { text: '✓ Xong sau ' + clock(total) + ' · ' + message };
     }
 
-    let selection;
     const timing = { capture: 0, model: 0, import: 0 };
     const captureStart = Date.now();
-    try {
-      selection = await captureSelection({ withGuide, context, maskAmount });
-      timing.capture = Date.now() - captureStart;
-    } catch (error) {
-      throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
-    }
-    const request = swapTarget
-      ? characterSwapPrompt(instruction, swapName(swapTarget), targetIndex + 1, swapMode)
-      : selectionEditPrompt(instruction, fill);
-    const canvasContext = selection.transparency
-      ? (fill ? transparentCanvasPrompt + ' Lấp phần trống nằm trong vùng chỉnh sửa và nối liền với ảnh gốc. ' : transparentCanvasPrompt + ' ')
-      : '';
-    const prompt = stylePresets.compose(request, swapTarget || !instruction ? '' : selectedPreset) +
-      (instruction || swapTarget ? profileBindings : '');
-    const opaque = !selection.transparency;
-    selection.blend = {
-      colorMatch: opaque && byId('color-match').checked,
-      align: opaque && byId('align-result').checked,
-      grain: opaque && byId('grain-match').checked,
-      soften: softenEdges
-        ? Math.min(24, Math.floor(Math.min(selection.selectionWidth, selection.selectionHeight) * 0.035)) : 0,
-    };
-    const payload = {
-      source: selection.square.source,
-      selectionGuide: selection.guide,
-      prompt: editPrompt(selection, canvasContext + prompt, shadow),
-      // The swap prompt defines exactly which traits to take from the target profile.
-      ...(swapTarget ? { referenceRoles: references.map((ref, index) => index === targetIndex ? '' : ref.role ?? '') } : {}),
-    };
+    const { selection, payload } = await buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, context, maskAmount });
+    timing.capture = Date.now() - captureStart;
     const layerIds = [];
     let message = '';
     let stopped = '';
+    let misaligned = false;
     for (let index = 0; index < variantCount; index++) {
       if (variantCount > 1) byId('job-title').textContent = title + ' · ' + (index + 1) + '/' + variantCount;
       setStage('Đang gửi yêu cầu đến Connector…');
@@ -965,6 +1041,7 @@ async function createImage(edit) {
       timing.steps = result.timings;
       layerIds.push(result.layerId);
       message = result.message;
+      misaligned ||= result.misaligned;
     }
     if (!layerIds.length) return 'Đã hủy. Không nhập ảnh vào Photoshop.';
     if (layerIds.length > 1) {
@@ -982,7 +1059,8 @@ async function createImage(edit) {
     });
     const headline = layerIds.length > 1 ? 'Đã thêm ' + layerIds.length + ' biến thể vào group.' : 'Đã thêm layer có mask.';
     return {
-      text: '✓ Xong sau ' + clock(total) + ' · ' + headline + (stopped ? ' ⚠ Có biến thể lỗi.' : ''),
+      text: '✓ Xong sau ' + clock(total) + ' · ' + headline + (stopped ? ' ⚠ Có biến thể lỗi.' : '') +
+        (misaligned ? ' ⚠ Ảnh trả về không khớp khung gốc, xem Chi tiết.' : ''),
       details: message + stopped + '\n⏱ Đọc vùng chọn ' + seconds(timing.capture) + ' · ' + providerName() + ' ' + seconds(timing.model) +
         (layerIds.length > 1 ? ' (' + layerIds.length + ' lượt)' : '') + ' · Khớp màu và ghép ' + seconds(timing.import) +
         '\nVùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' + Math.round(context * 100) +
@@ -1487,12 +1565,9 @@ async function readCopyPixels() {
     const regionHeight = region.bottom - region.top;
     if (regionWidth < 1 || regionHeight < 1) throw new Error('Vùng chọn nằm ngoài canvas.');
     const scale = Math.min(1, maxCopySide / Math.max(regionWidth, regionHeight));
-    const pixels = await imaging.getPixels({
-      documentID: doc.id, sourceBounds: region,
-      ...(scale < 1 ? { targetSize: regionWidth >= regionHeight
-        ? { width: Math.round(regionWidth * scale) } : { height: Math.round(regionHeight * scale) } } : {}),
-      colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
-    });
+    const pixels = await readPixels({
+      documentID: doc.id, sourceBounds: region, colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
+    }, maxCopySide);
     let mask;
     try {
       const { width, height, components } = pixels.imageData;
@@ -1815,6 +1890,8 @@ function setMode(edit, tools = false) {
   }
   updatePromptComposer();
   byId('context-card').hidden = !edit;
+  byId('preview-send').hidden = !edit;
+  closeSendPreview();
   byId('variant-row').hidden = !edit;
   byId('provider-row').hidden = tools || !account?.antigravity;
   byId('selection-actions').hidden = !edit;
@@ -2798,6 +2875,8 @@ byId('status-action').addEventListener('click', () => { const action = statusAct
 byId('edit').addEventListener('click', () => setMode(true));
 byId('generate').addEventListener('click', () => setMode(false));
 byId('tools').addEventListener('click', () => setMode(false, true));
+byId('preview-send').addEventListener('click', () => run(showSendPreview));
+byId('send-preview-close').addEventListener('click', closeSendPreview);
 byId('submit').addEventListener('click', () => run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode)));
 for (const [id, key, fallback] of [
   ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
@@ -3038,13 +3117,10 @@ async function captureReference(document, layer, region) {
   const width = bounds ? bounds.right - bounds.left : document.width;
   const height = bounds ? bounds.bottom - bounds.top : document.height;
   if (width <= 0 || height <= 0) throw new Error('Layer “' + label + '” không có vùng pixel để làm ảnh tham chiếu.');
-  const targetSize = width >= height
-    ? { width: Math.max(1, Math.min(Math.ceil(width), 1024)) }
-    : { height: Math.max(1, Math.min(Math.ceil(height), 1024)) };
-  const { imageData } = await imaging.getPixels({
+  const { imageData } = await readPixels({
     documentID: document.id, ...(layer ? { layerID: layer.id } : {}), ...(region ? { sourceBounds: region } : {}),
-    targetSize, colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: true,
-  });
+    colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: true,
+  }, modelInputSide);
   try {
     const base64 = await imaging.encodeImageData({ imageData, base64: true });
     const size = base64.length * 3 / 4 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);

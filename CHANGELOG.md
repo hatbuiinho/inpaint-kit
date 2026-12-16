@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.8.4
+- Sửa lỗi kết quả bị lệch khi vùng chọn lớn: plugin cắt nhầm phần khác của trang để gửi đi. Chép ảnh và ảnh tham chiếu lấy từ Photoshop cũng được sửa theo.
+- Thêm nút "Xem ảnh sẽ gửi" cạnh nút Sửa vùng chọn: xem ảnh gốc đã cắt, bản đồ vùng sửa và ảnh tham chiếu, không tốn lượt tạo ảnh.
+- Dòng kết quả hiện cảnh báo khi ảnh trả về không khớp khung gốc.
+
 ## 0.8.3
 - macOS: sửa lỗi Connector đã lên bản mới nhưng Photoshop vẫn nạp plugin cũ dù khởi động lại nhiều lần. Connector giờ gỡ các bản đăng ký thừa sau mỗi lần cài và mỗi khi panel kết nối.
 - Máy đang bị kẹt: cập nhật, đợi panel kết nối lại rồi khởi động lại Photoshop một lần.

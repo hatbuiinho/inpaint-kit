@@ -39,6 +39,11 @@
     #profile-suggestions { max-height: 132px; overflow-y: auto; margin-bottom: 5px; }
     .profile-option { display: flex; align-items: center; width: 100%; margin-top: 3px; }
     .profile-thumbnail { width: 32px; height: 32px; object-fit: contain; margin-right: 6px; }
+    #preview-send[hidden], #send-preview[hidden] { display: none; }
+    #send-preview { margin: 8px 0; padding: 8px; border: 1px solid #494b54; border-radius: 6px; }
+    #send-preview-images { display: flex; flex-wrap: wrap; }
+    .send-image { width: 48%; margin: 6px 2% 0 0; }
+    .send-image img { display: block; width: 100%; height: 150px; object-fit: contain; border-radius: 4px; background: #3b3c43; }
     .reference-card { width: 144px; margin: 7px 5px 0 0; padding: 5px; border: 1px solid #494b54; border-radius: 6px; }
     .reference-preview { display: block; width: 100%; height: 62px; object-fit: contain; border-radius: 4px; background: #3b3c43; }
     .reference-label { display: block; font-size: 10px; margin: 3px 0 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -458,6 +463,15 @@
     </div>
     <div id="actions" class="row">
       <sp-button id="submit" variant="cta" title="⌘/Ctrl + Enter">Sửa vùng chọn</sp-button>
+      <sp-action-button id="preview-send" quiet title="Xem đúng những ảnh sẽ gửi cho model, không tốn lượt tạo ảnh">Xem ảnh sẽ gửi</sp-action-button>
+    </div>
+    <div id="send-preview" hidden>
+      <div class="row">
+        <span class="field-label">Ảnh sẽ gửi cho model</span>
+        <sp-action-button id="send-preview-close" quiet>Đóng</sp-action-button>
+      </div>
+      <p id="send-preview-info" class="hint"></p>
+      <div id="send-preview-images"></div>
     </div>
     <div id="job-state" hidden style="display: none">
       <div class="row">
