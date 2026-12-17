@@ -1,8 +1,8 @@
 # Thay đổi
 
-## Chưa phát hành
+## 0.10.0
 - Thêm ChatGPT web (thử nghiệm): tạo ảnh bằng chế độ chat trên trang ChatGPT, trong cùng cửa sổ Chrome riêng với Google Flow. Chạy tối đa 2 ảnh cùng lúc, chọn được mức trả lời (Instant hoặc các mức suy nghĩ lâu hơn). Thiết lập trong Cài đặt → ChatGPT web.
-- Lưu ý: điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động; tài khoản có thể bị hạn chế.
+- Lưu ý: điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động; tài khoản có thể bị hạn chế. Chưa thử ChatGPT web trên Windows.
 - Nút model "GPT" đổi tên thành "Codex".
 
 ## 0.9.1
