@@ -11,7 +11,9 @@ import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginI
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
 import { antigravityImage, antigravityInfo, antigravityInstall, antigravityLogin } from './antigravity.mjs';
-import { disconnect as disconnectFlow, flowAllow, flowConnect, flowImage, flowInfo, flowLogin } from './flow.mjs';
+import { disconnect as disconnectChrome, using as usingChrome } from './chrome.mjs';
+import { flowAllow, flowConnect, flowImage, flowInfo, flowLogin } from './flow.mjs';
+import { chatAllow, chatConnect, chatImage, chatInfo, chatLogin } from './chatgpt.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -28,11 +30,11 @@ const referenceRoleGuidance = new Map([
   ['style', 'follow the visual treatment and texture, not the subject or layout'],
 ]);
 // Image jobs run side by side up to these limits. Antigravity's image quota is small and Flow is one
-// browser page, so those go one at a time.
-const parallelImages = { codex: 3, antigravity: 1, flow: 1 };
+// browser page, so those go one at a time; ChatGPT gets a browser tab for each.
+const parallelImages = { codex: 3, antigravity: 1, flow: 1, chatgpt: 2 };
 // Short jobs that may run next to images, one at a time. Everything else (sign-in, updates,
 // Codex · Photoshop…) changes shared state and runs alone.
-const lightJobs = new Set(['status', 'codex-info', 'app-info', 'antigravity-info', 'flow-info', 'diagnostics', 'copy-image']);
+const lightJobs = new Set(['status', 'codex-info', 'app-info', 'antigravity-info', 'flow-info', 'chat-info', 'diagnostics', 'copy-image']);
 const running = new Map(); // job folder name -> { kind, directory, controller, done }
 let scanning = false;
 let stopping = false;
@@ -152,6 +154,10 @@ async function handle(directory, signal) {
     if (payload?.type === 'flow-login') { reply = await flowLogin(signal); break job; }
     if (payload?.type === 'flow-allow') { reply = await flowAllow(); break job; }
     if (payload?.type === 'flow-connect') { reply = await flowConnect(signal); break job; }
+    if (payload?.type === 'chat-info') { reply = await chatInfo(); break job; }
+    if (payload?.type === 'chat-login') { reply = await chatLogin(signal); break job; }
+    if (payload?.type === 'chat-allow') { reply = await chatAllow(); break job; }
+    if (payload?.type === 'chat-connect') { reply = await chatConnect(signal); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
@@ -164,16 +170,20 @@ async function handle(directory, signal) {
 
     workspace = await mkdtemp(join(tmpdir(), 'inpaintkit-job-'));
     if (!status) await writeFile(join(directory, 'connecting'), '');
-    if (!status && (payload.provider === 'antigravity' || payload.provider === 'flow')) {
+    if (!status && ['antigravity', 'flow', 'chatgpt'].includes(payload.provider)) {
       const flow = payload.provider === 'flow';
       const { prompt, source, guide, references } = await prepareImage(payload, directory, workspace);
-      const result = await (flow ? flowImage : antigravityImage)({
+      const draw = { antigravity: antigravityImage, flow: flowImage, chatgpt: chatImage }[payload.provider];
+      if (payload.provider !== 'antigravity') usingChrome.add(directory);
+      const result = await draw({
         ...(flow ? {
           size: payload.size === '1k' ? '1k' : '2k', thinking: payload.thinking === 'low' ? 'Low' : 'Medium',
           count: [2, 3, 4].includes(payload.count) ? payload.count : 1,
         } : {}),
+        ...(payload.provider === 'chatgpt' && typeof payload.level === 'string' ? { level: payload.level.slice(0, 80) } : {}),
         workspace, prompt, images: [source, guide, ...references].filter(Boolean), ratio: payload.aspectRatio ?? [1, 1], signal,
         onStarted: () => { void writeFile(join(directory, 'submitted'), '').catch(() => {}); },
+        onSlow: () => { void writeFile(join(directory, 'slow'), '').catch(() => {}); },
       });
       signal.throwIfAborted();
       await writeFile(join(directory, 'delivering'), '');
@@ -220,9 +230,10 @@ async function handle(directory, signal) {
     }, signal);
     }
   } catch (error) {
-    reply = { error: error.message, needsLogin: !error.needsGoogleLogin && !['antigravity', 'flow'].includes(provider) && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true,
-      needsFlowLogin: error.needsFlowLogin === true };
+    reply = { error: error.message, needsLogin: !error.needsGoogleLogin && !['antigravity', 'flow', 'chatgpt'].includes(provider) && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true,
+      needsFlowLogin: error.needsFlowLogin === true, needsChatLogin: error.needsChatLogin === true };
   } finally {
+    usingChrome.delete(directory);
     if (workspace) await rm(workspace, { recursive: true, force: true }).catch(console.error);
   }
 
@@ -288,6 +299,7 @@ async function statusReply(request, account) {
     antigravity: true,
     antigravityInstall: true,
     flow: true,
+    chatWeb: true,
     parallelImages,
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
@@ -523,7 +535,7 @@ async function shutdown() {
   clearInterval(heartbeatTimer);
   while (scanning) await new Promise(resolve => setTimeout(resolve, 20));
   for (const job of running.values()) job.controller.abort(new Error('Helper đã dừng.'));
-  void disconnectFlow(); // an open connection would keep this process alive
+  void disconnectChrome(); // an open connection would keep this process alive
   await Promise.all([...running.values()].map(job => job.done));
   await heartbeatTask;
   await rm(bridge, { recursive: true, force: true }).catch(console.error);

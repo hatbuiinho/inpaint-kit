@@ -76,12 +76,12 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'flow-info': 30_000, 'flow-login': 7 * 60_000, 'flow-allow': 30_000, 'flow-connect': 7 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'flow-info': 30_000, 'flow-login': 7 * 60_000, 'flow-allow': 30_000, 'flow-connect': 7 * 60_000, 'chat-info': 30_000, 'chat-login': 7 * 60_000, 'chat-allow': 30_000, 'chat-connect': 7 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
 
 // The Connector runs these alone, so they wait until no image is being made.
 const exclusiveJobs = new Set(['login', 'logout', 'codex-update', 'codex-rollback', 'app-update', 'app-rollback',
-  'plugin-install', 'photoshop-restart', 'antigravity-install', 'antigravity-login', 'flow-login', 'flow-allow', 'flow-connect', 'ps-agent']);
-const quietJobs = new Set(['image', 'status', 'codex-info', 'antigravity-info', 'antigravity-login', 'antigravity-install', 'flow-info', 'flow-login', 'flow-allow', 'flow-connect']);
+  'plugin-install', 'photoshop-restart', 'antigravity-install', 'antigravity-login', 'flow-login', 'flow-allow', 'flow-connect', 'chat-login', 'chat-allow', 'chat-connect', 'ps-agent']);
+const quietJobs = new Set(['image', 'status', 'codex-info', 'antigravity-info', 'antigravity-login', 'antigravity-install', 'flow-info', 'flow-login', 'flow-allow', 'flow-connect', 'chat-info', 'chat-login', 'chat-allow', 'chat-connect']);
 
 async function call(payload, session, hooks) {
   if (!exclusiveJobs.has(payload.type)) return sendJob(payload, session, hooks);
@@ -132,6 +132,7 @@ async function sendJob(payload, session, hooks) {
           error.needsLogin = result.needsLogin === true;
           error.needsGoogleLogin = result.needsGoogleLogin === true;
           error.needsFlowLogin = result.needsFlowLogin === true;
+          error.needsChatLogin = result.needsChatLogin === true;
           throw error;
         }
         if (result.image) {
@@ -803,6 +804,7 @@ async function run(action) {
     renderCodex();
     renderAntigravity();
     renderFlow();
+    renderChatWeb();
     renderVersion();
   }
 }
@@ -824,6 +826,11 @@ function errorAction(error) {
     if (flow) flow.signedIn = false;
     updateHeader();
     return { text, action: { label: 'Thiết lập Flow', onClick: () => showSettings(true) } };
+  }
+  if (error?.needsChatLogin) {
+    if (chatWeb) chatWeb.signedIn = false;
+    updateHeader();
+    return { text, action: { label: 'Thiết lập ChatGPT', onClick: () => showSettings(true) } };
   }
   if (error?.connectorMissing) {
     return { text, action: bridge ? { label: 'Mở Connector', onClick: openConnector } : { label: 'Kết nối', onClick: chooseConnectionFolder } };
@@ -893,6 +900,7 @@ async function groupVariants(documentId, layerIds) {
 // Typical time for one image; the bar follows it and holds at 99% until the image really arrives.
 function expectedImageMs(provider = currentProvider()) {
   if (provider === 'flow') return flowSize === 'fast' ? 28000 : 36000;
+  if (provider === 'chatgpt') return chatLevel === 'instant' ? 30000 : 40000;
   return provider === 'codex' ? 45000 : 50000;
 }
 
@@ -1157,8 +1165,8 @@ async function runUnits(task, units) {
       onPoll(names) {
         if (lead.cancelled) return;
         const stage = names.has('delivering') ? 'Đang nhận ảnh…'
-          : names.has('submitted') ? task.providerLabel + ' đang vẽ…'
-          : names.has('connecting') ? ({ antigravity: 'Đang kết nối Antigravity…', flow: 'Đang chuẩn bị trong cửa sổ Flow…' }[task.provider] ?? 'Đang kết nối Codex…')
+          : names.has('submitted') ? task.providerLabel + (names.has('slow') ? ' đang vẽ… (không ở Instant nên chậm hơn)' : ' đang vẽ…')
+          : names.has('connecting') ? ({ antigravity: 'Đang kết nối Antigravity…', flow: 'Đang chuẩn bị trong cửa sổ Flow…', chatgpt: 'Đang gửi ảnh vào ChatGPT…' }[task.provider] ?? 'Đang kết nối Codex…')
           : 'Đang chờ Connector…';
         for (const unit of units) unit.stage = stage;
       },
@@ -2095,6 +2103,11 @@ function updateConfigSummary() {
     byId('config-summary').setAttribute('title', 'Nano Banana 3 qua Google Flow, ảnh ' + flowSizeLabel());
     return;
   }
+  if (useChatWeb()) {
+    byId('config-summary').textContent = 'ChatGPT web · ' + chatLevelLabel() + ' · Cài đặt ›';
+    byId('config-summary').setAttribute('title', 'GPT Image qua trang ChatGPT, chế độ chat');
+    return;
+  }
   const summary = (model?.label || model?.id || 'Model mặc định') + ' · ' + (effortLabel(effort) || 'Auto');
   byId('config-summary').textContent = summary + ' · Cài đặt ›';
   byId('config-summary').setAttribute('title', summary);
@@ -2292,7 +2305,7 @@ function applyStatus(reply, session) {
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
     pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent),
-    flow: Boolean(reply.flow), antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
+    flow: Boolean(reply.flow), chatWeb: Boolean(reply.chatWeb), antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
     parallelImages: reply.parallelImages ?? null,
   };
   accountTools = reply.accountTools === true;
@@ -2309,6 +2322,7 @@ function applyStatus(reply, session) {
   renderCodex();
   renderAntigravity();
   renderFlow();
+  renderChatWeb();
   renderVersion();
 }
 
@@ -2343,7 +2357,8 @@ function updateHeader() {
   const action = byId('connect');
   const google = useAntigravity();
   const flowing = useFlow();
-  const signedIn = flowing ? flow?.signedIn === true : google ? antigravity?.signedIn !== false : account?.auth === 'chatgpt';
+  const chatting = useChatWeb();
+  const signedIn = chatting ? chatWeb?.signedIn === true : flowing ? flow?.signedIn === true : google ? antigravity?.signedIn !== false : account?.auth === 'chatgpt';
   let text;
   let next = '';
   if (connectorState === 'searching') text = providerName() + ' · Đang tìm Connector…';
@@ -2358,8 +2373,12 @@ function updateHeader() {
     text = 'Google Flow · ' + (!flow ? 'Chưa kiểm tra' : signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập');
     if (flow && !signedIn) next = 'Đăng nhập';
   }
-  else if (!signedIn) { text = 'GPT Image · Chưa đăng nhập'; next = accountTools ? 'Đăng nhập' : ''; }
-  else text = 'GPT Image · ' + planLabel(account.plan);
+  else if (chatting) {
+    text = 'ChatGPT web · ' + (!chatWeb ? 'Chưa kiểm tra' : signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập');
+    if (chatWeb && !signedIn) next = 'Đăng nhập';
+  }
+  else if (!signedIn) { text = 'Codex · Chưa đăng nhập'; next = accountTools ? 'Đăng nhập' : ''; }
+  else text = 'Codex · ' + planLabel(account.plan);
   label.textContent = text;
   byId('connection-dot').setAttribute('data-connected', String(connectorState === 'ready' && signedIn));
   action.textContent = next;
@@ -2367,7 +2386,7 @@ function updateHeader() {
   action.style.display = next ? '' : 'none';
 }
 
-// ---- Image provider: GPT Image through Codex, or Nano Banana through the Antigravity CLI ----
+// ---- Image provider: GPT Image through a ChatGPT chat or through Codex, or Nano Banana through the Antigravity CLI ----
 const antigravityGuide = 'https://antigravity.google/docs';
 
 function useAntigravity() {
@@ -2378,20 +2397,28 @@ function useFlow() {
   return imageProvider === 'flow' && account?.flow !== false;
 }
 
+function useChatWeb() {
+  return imageProvider === 'chatgpt' && account?.chatWeb !== false;
+}
+
+function chatLevelLabel() {
+  return { instant: 'Instant', '': 'Theo cửa sổ Chrome' }[chatLevel] ?? chatLevel;
+}
+
 function flowSizeLabel() {
   return flowSize === 'fast' ? '⚡ 1K' : flowSize.toUpperCase();
 }
 
 function currentProvider() {
-  return useFlow() ? 'flow' : useAntigravity() ? 'antigravity' : 'codex';
+  return useChatWeb() ? 'chatgpt' : useFlow() ? 'flow' : useAntigravity() ? 'antigravity' : 'codex';
 }
 
 function providerName() {
-  return { flow: 'Google Flow', antigravity: 'Nano Banana 3' }[currentProvider()] ?? 'GPT Image';
+  return { flow: 'Google Flow', antigravity: 'Nano Banana 3', chatgpt: 'ChatGPT' }[currentProvider()] ?? 'Codex';
 }
 
 function providerSettings() {
-  return { flow: { provider: 'flow', size: flowSize === '2k' ? '2k' : '1k', thinking: flowSize === 'fast' ? 'low' : 'medium' }, antigravity: { provider: 'antigravity' } }[currentProvider()] ??
+  return { flow: { provider: 'flow', size: flowSize === '2k' ? '2k' : '1k', thinking: flowSize === 'fast' ? 'low' : 'medium' }, antigravity: { provider: 'antigravity' }, chatgpt: { provider: 'chatgpt', level: chatLevel } }[currentProvider()] ??
     { model: modelId || null, effort: effort || null };
 }
 
@@ -2399,7 +2426,8 @@ function renderProvider() {
   byId('provider-row').hidden = toolsMode || !account?.antigravity;
   // Short labels; the full name and what it uses are in the tooltip.
   providerButtons = segmentedControl(byId('provider-buttons'), [
-    { id: 'codex', label: 'GPT', title: 'GPT Image · tài khoản ChatGPT qua Codex' },
+    ...(account?.chatWeb ? [{ id: 'chatgpt', label: 'ChatGPT', title: 'GPT Image · chat trên trang ChatGPT qua cửa sổ Chrome (thử nghiệm)' }] : []),
+    { id: 'codex', label: 'Codex', title: 'GPT Image · tài khoản ChatGPT qua Codex' },
     { id: 'antigravity', label: 'NB3', title: 'Nano Banana 3 · tài khoản Google qua Antigravity CLI · ảnh khoảng 1K' },
     ...(account?.flow ? [{ id: 'flow', label: 'Flow', title: 'Nano Banana 3 · Google Flow qua cửa sổ Chrome · 1K/2K · có thể có watermark (thử nghiệm)' }] : []),
   ], currentProvider(), id => {
@@ -2411,6 +2439,7 @@ function renderProvider() {
     renderVariantButtons();
     if (useAntigravity() && !antigravity?.signedIn) loadAntigravity();
     if (useFlow() && !flow?.signedIn) loadFlow();
+    if (useChatWeb() && !chatWeb?.signedIn) loadChatWeb();
   }, { check: false });
 }
 
@@ -2489,6 +2518,85 @@ function renderFlow() {
     cardButton('3 · Kết nối', connectFlow, { disabled: busy, title: 'Kết nối Connector với cửa sổ Flow' }),
     cardButton('↻', loadFlow, { disabled: busy, title: 'Kiểm tra lại' }));
   card.appendChild(actions);
+}
+
+// ---- ChatGPT web: a tab in the same Chrome window as Flow ----
+async function loadChatWeb() {
+  if (busy || !account?.chatWeb) return;
+  await run(async () => {
+    chatWeb = await call({ type: 'chat-info' }, await findSession());
+    updateHeader();
+    if (!useChatWeb() || chatWeb.signedIn) return '';
+    return chatWeb.chrome ? { text: 'ChatGPT web chưa sẵn sàng.', action: { label: 'Thiết lập ChatGPT', onClick: () => showSettings(true) } }
+      : 'ChatGPT web cần Google Chrome. Cài Chrome rồi bấm Kiểm tra lại.';
+  });
+}
+
+async function startChatLogin() {
+  await run(async () => {
+    showStatus('Đang mở ChatGPT trong cửa sổ Chrome của TTPQ…');
+    chatWeb = { ...await call({ type: 'chat-login' }, await findSession()), signedIn: false };
+    updateHeader();
+    return 'Đăng nhập ChatGPT trong cửa sổ Chrome vừa mở, rồi sang bước 2.';
+  });
+}
+
+async function allowChatWeb() {
+  await run(async () => {
+    chatWeb = { ...await call({ type: 'chat-allow' }, await findSession()), signedIn: false };
+    return chatWeb.allowed ? '✓ Cửa sổ Chrome đã cho phép kết nối. Bấm 3 · Kết nối.'
+      : 'Làm theo trang hướng dẫn vừa mở trong cửa sổ Chrome, rồi bấm 3 · Kết nối.';
+  });
+}
+
+async function connectChatWeb() {
+  await run(async () => {
+    showStatus('Đang kết nối… Chrome sẽ hỏi, bấm cho phép trong cửa sổ Chrome của TTPQ.');
+    chatWeb = await call({ type: 'chat-connect' }, await findSession());
+    updateHeader();
+    return chatWeb.signedIn ? '✓ ChatGPT web đã sẵn sàng. Để cửa sổ Chrome đó mở khi tạo ảnh.'
+      : 'Đã kết nối nhưng ChatGPT chưa đăng nhập. Đăng nhập trong cửa sổ Chrome đó rồi bấm lại 3 · Kết nối.';
+  });
+}
+
+function renderChatWeb() {
+  const card = byId('chat-card');
+  card.textContent = '';
+  card.hidden = !account?.chatWeb || connectorState !== 'ready';
+  if (card.hidden) return;
+  card.appendChild(el('span', { class: 'card-title' }, 'ChatGPT web (thử nghiệm)'));
+  card.appendChild(el('span', { class: 'card-sub' }, 'GPT Image trong một đoạn chat trên trang ChatGPT. Dùng chung cửa sổ Chrome riêng với Google Flow, cần để mở khi tạo ảnh.'));
+  if (chatWeb) {
+    card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Tài khoản'),
+      el('span', { class: 'kv-value' }, !chatWeb.chrome ? 'Chưa có Google Chrome' : chatWeb.signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập')));
+  }
+  card.appendChild(el('span', { class: 'kv-key' }, 'Mức trả lời'));
+  const levels = el('div', { class: 'seg-group', role: 'radiogroup', 'aria-label': 'Mức trả lời của ChatGPT' });
+  card.appendChild(levels);
+  const names = [...(chatWeb?.levels ?? [])];
+  if (chatLevel && chatLevel !== 'instant' && !names.includes(chatLevel)) names.push(chatLevel);
+  segmentedControl(levels, [
+    { id: 'instant', label: 'Instant', title: 'Nhanh nhất' },
+    ...names.map(name => ({ id: name, label: name, title: name + ' · suy nghĩ trước khi vẽ, chậm hơn Instant' })),
+    { id: '', label: 'Theo cửa sổ Chrome', title: 'Giữ mức đang chọn trong cửa sổ Chrome của TTPQ' },
+  ], chatLevel, id => {
+    chatLevel = id;
+    localStorage.setItem('ttpq.chat-level', id);
+    updateConfigSummary();
+    updateSubmitLabel();
+  }, { check: false });
+  card.appendChild(el('span', { class: 'card-note' }, (chatWeb?.levels?.length ? '' : 'Bấm 3 · Kết nối để đọc thêm các mức tài khoản này có. ') +
+    'ChatGPT nhớ mức này cho cả tài khoản, nên các đoạn chat mới của bạn cũng theo mức vừa chọn.'));
+  card.appendChild(el('span', { class: 'card-note' }, 'Mỗi ảnh là một đoạn chat mới, lưu trong lịch sử ChatGPT của bạn.'));
+  card.appendChild(el('span', { class: 'card-note warn' }, 'Điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động. Tài khoản có thể bị hạn chế, kể cả phần Codex nếu dùng cùng tài khoản.'));
+  if (!chatWeb?.signedIn) {
+    card.appendChild(el('span', { class: 'card-note' }, 'Làm lần lượt: 1. đăng nhập ChatGPT; 2. cho phép kết nối trong Chrome (bỏ qua nếu đã làm cho Flow); 3. kết nối và bấm cho phép khi Chrome hỏi.'));
+  }
+  card.appendChild(el('div', { class: 'card-actions' },
+    cardButton((chatWeb?.signedIn ? '✓ ' : '') + '1 · Đăng nhập', startChatLogin, { disabled: busy, title: 'Mở ChatGPT trong cửa sổ Chrome của TTPQ để đăng nhập' }),
+    cardButton((chatWeb?.allowed ? '✓ ' : '') + '2 · Cho phép', allowChatWeb, { disabled: busy, title: 'Mở trang hướng dẫn cho phép kết nối trong cửa sổ Chrome của TTPQ' }),
+    cardButton('3 · Kết nối', connectChatWeb, { disabled: busy, title: 'Kết nối Connector với ChatGPT' }),
+    cardButton('↻', loadChatWeb, { disabled: busy, title: 'Kiểm tra lại' })));
 }
 
 async function loadAntigravity() {
@@ -2679,7 +2787,7 @@ async function openConnector() {
 }
 
 function connectAction() {
-  if (connectorState === 'ready' && useFlow()) return showSettings(true);
+  if (connectorState === 'ready' && (useFlow() || useChatWeb())) return showSettings(true);
   if (connectorState === 'ready' && useAntigravity()) return startGoogleLogin();
   if (connectorState === 'no-folder') return chooseConnectionFolder();
   if (connectorState === 'no-session') return openConnector();
@@ -3864,9 +3972,11 @@ byId('swap-mode').addEventListener('change', updateSwapHint);
 let variantChoice = 1;
 let variantButtons = [];
 let providerButtons = [];
-let imageProvider = ['antigravity', 'flow'].find(id => id === localStorage.getItem('ttpq.image-provider')) ?? 'codex';
+let imageProvider = ['antigravity', 'flow', 'chatgpt'].find(id => id === localStorage.getItem('ttpq.image-provider')) ?? 'codex';
 let antigravity = null;
 let flow = null;
+let chatWeb = null;
+let chatLevel = localStorage.getItem('ttpq.chat-level') ?? 'instant'; // '' keeps what the Chrome window is set to
 let flowSize = ['fast', '1k'].find(id => id === localStorage.getItem('ttpq.flow-size')) ?? '2k';
 
 function updatePromptComposer() {
@@ -4014,6 +4124,6 @@ run(async () => {
     }
     throw error;
   }
-}).then(() => useFlow() ? loadFlow() : useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
+}).then(() => useChatWeb() ? loadChatWeb() : useFlow() ? loadFlow() : useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
 setInterval(refreshConnection, 15_000);
 setInterval(refreshSelectionSize, 350);

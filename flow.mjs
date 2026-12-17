@@ -16,137 +16,17 @@
 // BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER
 // RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 // TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-import { spawn } from 'node:child_process';
-import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { createConnection } from 'node:net';
-import { homedir } from 'node:os';
 import { basename, extname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { npmCli } from './connector-config.mjs';
+import {
+  allowChrome, button, chromeInfo, connection, disconnect, findChrome, hasLibrary, installLibrary, openChrome, readState, saveState,
+  showChrome, using, visible, waitFor,
+} from './chrome.mjs';
 
-// Outside the Photoshop connection folder: the profile holds the user's Google session.
-const home = process.env.TTPQ_FLOW_HOME || join(homedir(), '.ttpq-flow');
-const profile = join(home, 'chrome-profile');
-const stateFile = join(home, 'state.json');
 const site = process.env.TTPQ_FLOW_URL || 'https://flow.google.com';
-const playwrightVersion = '1.66.0';
 const ratios = [[1, 1], [5, 4], [4, 5], [4, 3], [3, 4], [3, 2], [2, 3], [16, 9], [9, 16], [21, 9], [4, 1], [1, 4], [8, 1], [1, 8]];
 const model = /nano banana 3(?![\w.]| lite)/i;
-
-const exists = path => access(path).then(() => true, () => false);
-
-async function readState() {
-  try {
-    return JSON.parse(await readFile(stateFile, 'utf8')) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-async function saveState(update) {
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(stateFile + '.tmp', JSON.stringify({ ...await readState(), ...update }), { mode: 0o600 });
-  await rename(stateFile + '.tmp', stateFile);
-}
-
-// ---- Chrome and the library that talks to it ----
-async function findChrome() {
-  const windows = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
-    .filter(Boolean).map(folder => join(folder, 'Google', 'Chrome', 'Application', 'chrome.exe'));
-  for (const path of process.platform === 'win32' ? windows
-    : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', join(homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome')]) {
-    if (await exists(path)) return path;
-  }
-  return null;
-}
-
-const libraryFolder = join(home, 'lib');
-const hasLibrary = async () => {
-  try {
-    return JSON.parse(await readFile(join(libraryFolder, 'node_modules', 'playwright-core', 'package.json'), 'utf8')).version === playwrightVersion;
-  } catch {
-    return false;
-  }
-};
-
-async function installLibrary(signal) {
-  if (await hasLibrary()) return;
-  await mkdir(libraryFolder, { recursive: true, mode: 0o700 });
-  await writeFile(join(libraryFolder, 'package.json'), '{"name":"ttpq-flow","private":true}');
-  const npm = await npmCli();
-  let errors = '';
-  const code = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact', 'playwright-core@' + playwrightVersion],
-      { cwd: libraryFolder, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], signal, timeout: 5 * 60_000 });
-    child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-600); });
-    child.once('error', reject);
-    child.once('close', resolve);
-  });
-  if (code !== 0 || !await hasLibrary()) throw new Error('Không cài được thành phần cho Flow. ' + errors.trim().slice(-300));
-}
-
-// Where Chrome listens once the user has turned remote debugging on; null when it is off or closed.
-async function debugAddress() {
-  try {
-    const [port, path] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n').map(line => line.trim());
-    if (!/^\d+$/.test(port) || !path?.startsWith('/devtools/browser')) return null;
-    await new Promise((resolve, reject) => {
-      const socket = createConnection({ host: '127.0.0.1', port: Number(port), timeout: 2000 });
-      socket.once('connect', () => { socket.destroy(); resolve(); });
-      socket.once('timeout', () => { socket.destroy(); reject(new Error('timeout')); });
-      socket.once('error', reject);
-    });
-    return 'ws://127.0.0.1:' + port + path;
-  } catch {
-    return null;
-  }
-}
-
-// Chrome asks the user about every connection, so one is kept for as long as both sides run.
-let connection = null;
-
-const connected = () => connection?.isConnected() === true;
-
-export async function disconnect() {
-  const old = connection;
-  connection = null;
-  await old?.close().catch(() => {}); // drops the connection; the window stays open
-}
-
-async function connect() {
-  if (connected()) return connection;
-  const address = await debugAddress();
-  if (!address) return null;
-  const { chromium } = createRequire(join(libraryFolder, 'package.json'))('playwright-core');
-  try {
-    connection = await chromium.connectOverCDP(address, { timeout: 60_000 });
-  } catch (error) {
-    throw flowError('Chrome chưa cho phép Connector kết nối. Bấm cho phép khi Chrome hỏi trong cửa sổ Flow, rồi thử lại. (' +
-      error.message.split('\n')[0].slice(0, 160) + ')', true);
-  }
-  return connection;
-}
-
-// An ordinary start. When this profile is already open, Chrome just shows the pages in that window.
-async function showChrome(...pages) {
-  const chrome = await findChrome();
-  if (!chrome) throw new Error('Không tìm thấy Google Chrome. Cài Chrome rồi thử lại.');
-  await mkdir(profile, { recursive: true, mode: 0o700 });
-  spawn(chrome, ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
-    // Keep drawing while the window sits behind Photoshop.
-    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--window-size=1280,860',
-    ...pages], { detached: true, stdio: 'ignore' }).on('error', console.error).unref();
-}
-
-async function openChrome(signal) {
-  const ready = await connect();
-  if (ready) return ready;
-  await showChrome(site + '/?hl=en');
-  if (await waitFor(debugAddress, 15_000, signal, 500)) return connect();
-  throw flowError('Cửa sổ Flow chưa cho phép Connector kết nối. Mở Cài đặt → Google Flow và làm theo các bước.', true);
-}
 
 const onFlow = page => page.url().startsWith(site);
 
@@ -154,20 +34,6 @@ async function flowPage(browser) {
   const [context] = browser.contexts();
   const pages = context.pages();
   return pages.find(onFlow) ?? context.newPage();
-}
-
-const button = (page, name, exact = true) => page.getByRole('button', { name, exact }).first();
-const visible = locator => locator.isVisible().catch(() => false);
-
-async function waitFor(check, timeoutMs, signal, every = 120) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    signal?.throwIfAborted();
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > end) return null;
-    await new Promise(resolve => setTimeout(resolve, every));
-  }
 }
 
 const newProject = page => page.getByRole('button', { name: /new project/i }).first();
@@ -194,10 +60,7 @@ async function describe(page) {
 // Never opens a window and never makes Chrome ask anything.
 export async function flowInfo() {
   const state = await readState();
-  const info = {
-    chrome: Boolean(await findChrome()), installed: await hasLibrary(),
-    allowed: connected() || Boolean(await debugAddress()), connected: connected(), signedIn: state.signedIn === true,
-  };
+  const info = { ...await chromeInfo(), signedIn: state.signedIn === true };
   if (info.connected) {
     const page = connection.contexts()[0]?.pages().find(onFlow);
     if (page) info.signedIn = await waitFor(() => signedIn(page), 3000) === true;
@@ -215,36 +78,15 @@ export async function flowLogin(signal) {
   return flowInfo();
 }
 
-// Only the user can allow the connection, on Chrome's own settings page. Chrome ignores chrome://
-// addresses that another program asks it to open, so this opens a page that explains the steps.
-const allowPage = `<!doctype html><html lang="vi"><meta charset="utf-8"><title>★ CỬA SỔ FLOW CỦA TTPQ</title>
-<style>body{font:17px/1.6 system-ui,sans-serif;max-width:680px;margin:36px auto;padding:0 24px;color:#1f2430}h1{color:#1a56c4;font-size:26px;margin:0 0 4px}
-li{margin:0 0 20px;padding-left:6px}code{background:#eef2fb;padding:5px 9px;border-radius:6px;font-size:16px;user-select:all}
-button{font:600 16px system-ui,sans-serif;margin-left:8px;padding:7px 16px;border:0;border-radius:7px;background:#1a56c4;color:#fff;cursor:pointer}
-kbd{border:1px solid #b9c0cf;border-bottom-width:2px;border-radius:5px;padding:1px 7px;background:#fff}
-.box{display:block;margin-top:8px;padding:12px 16px;border:1px solid #cfd5e2;border-radius:8px}.box b{color:#1a73e8}.note{color:#6a4a00;background:#fff6dd;padding:12px 16px;border-radius:8px}</style>
-<h1>★ Cho phép TTPQ kết nối với cửa sổ này</h1><p>Chỉ cần làm một lần. Làm ngay trong cửa sổ Chrome đang hiện trang này.</p>
-<ol><li>Bấm <b>Sao chép</b>:<br><code id="a">chrome://inspect/#remote-debugging</code><button id="c">Sao chép</button></li>
-<li>Mở tab mới (<kbd>${process.platform === 'darwin' ? '⌘ T' : 'Ctrl T'}</kbd>), dán địa chỉ (<kbd>${process.platform === 'darwin' ? '⌘ V' : 'Ctrl V'}</kbd>) rồi nhấn <kbd>Enter</kbd>.</li>
-<li>Đánh dấu vào ô này:<span class="box"><b>☑</b> Allow remote debugging for this browser instance</span></li>
-<li>Quay lại Photoshop, bấm <b>3 · Kết nối</b>. Khi Chrome hỏi thì bấm <b>Allow</b>.</li></ol>
-<p class="note">Chỉ bật ở cửa sổ này, không bật ở Chrome bạn dùng hằng ngày: làm vậy sẽ cho phần mềm khác xin kết nối vào mọi trang bạn đang đăng nhập. Muốn tắt thì bỏ dấu ở chính ô đó.</p>
-<script>document.getElementById('c').onclick=async e=>{const t=document.getElementById('a').textContent;let ok=true;try{await navigator.clipboard.writeText(t)}catch{getSelection().selectAllChildren(document.getElementById('a'));ok=document.execCommand('copy')}e.target.textContent=ok?'✓ Đã chép':'Nhấn Ctrl/⌘ C'}</script></html>`;
-
 export async function flowAllow() {
-  if (!await debugAddress()) {
-    const guide = join(home, 'guide.html');
-    await mkdir(home, { recursive: true, mode: 0o700 });
-    await writeFile(guide, allowPage);
-    await showChrome(pathToFileURL(guide).href);
-  }
+  await allowChrome();
   return flowInfo();
 }
 
 // After both: attach, which makes Chrome ask the user, and look whether Flow is signed in.
 export async function flowConnect(signal) {
   await installLibrary(signal);
-  const browser = await openChrome(signal);
+  const browser = await openChrome(site + '/?hl=en', setupError, signal);
   const page = await flowPage(browser);
   // Always loaded afresh: the page the sign-in ends on has another layout and may be in another language.
   await page.goto(site + '/?hl=en', { waitUntil: 'domcontentloaded' });
@@ -269,6 +111,8 @@ function nearestRatio([width, height]) {
 function flowError(message, needsFlowLogin = false) {
   return Object.assign(new Error(message), { needsFlowLogin });
 }
+
+const setupError = message => flowError(message, true);
 
 // Anything only the user may answer: stop, and show them the window.
 async function checkBlocked(page) {
@@ -314,7 +158,7 @@ async function openProject(page, signal) {
     await describe(page);
     await saveState({ signedIn: false });
     await page.bringToFront();
-    await disconnect(); // the user signs in with nothing attached
+    if (using.size < 2) await disconnect(); // the user signs in with nothing attached
     throw flowError('Chưa đăng nhập Google Flow. Đăng nhập trong cửa sổ Chrome của Flow rồi chạy lại.', true);
   }
   let found = await waitFor(() => visible(newProject(page)), 4000, signal);
@@ -532,7 +376,7 @@ export async function flowImage({ workspace, prompt, images, ratio, size = '2k',
     times.push(name + ' ' + ((Date.now() - mark) / 1000).toFixed(1) + 's');
     mark = Date.now();
   };
-  const browser = await openChrome(signal);
+  const browser = await openChrome(site + '/?hl=en', setupError, signal);
   try {
     lap('kết nối');
     const page = await flowPage(browser);

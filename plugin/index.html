@@ -176,6 +176,9 @@
     .effort-grid .seg:nth-child(4n) { margin-right: 0; }
     .compact { flex: 1; flex-wrap: nowrap; }
     .compact .seg { flex-shrink: 0; min-width: 32px; padding: 3px 7px; margin-bottom: 0; }
+    #provider-buttons { flex-wrap: wrap; }
+    #chat-card .seg { padding: 3px 7px; }
+    #provider-buttons .seg { margin-bottom: 4px; }
     #effort-hint { margin-top: 3px; }
     .release-notes { white-space: pre-wrap; color: #c3c6d0; }
     #tools-view .tool-row { margin-top: 6px; }
@@ -192,7 +195,7 @@
   <header class="row">
     <div class="row connection-state">
       <span id="connection-dot" aria-hidden="true"></span>
-      <span id="connection" role="button" title="Mở tài khoản và Connector trong Cài đặt">GPT Image · Đang tìm Connector…</span>
+      <span id="connection" role="button" title="Mở tài khoản và Connector trong Cài đặt">Codex · Đang tìm Connector…</span>
     </div>
     <sp-action-button id="settings-toggle" quiet aria-pressed="false" title="Model, hòa màu, preset, profile">Cài đặt</sp-action-button>
     <sp-action-button id="connect" quiet>Kết nối</sp-action-button>
@@ -336,12 +339,13 @@
       </div>
       <div id="account-card" class="section" aria-live="polite"></div>
       <div id="antigravity-card" class="section" aria-live="polite" hidden></div>
+      <div id="chat-card" class="section" aria-live="polite" hidden></div>
       <div id="flow-card" class="section" aria-live="polite" hidden></div>
       <div id="codex-card" class="section" aria-live="polite"></div>
       <div id="version-card" class="section" aria-live="polite"></div>
       <div id="model-card" class="section">
         <div class="section-head">
-          <span class="section-title">Model &amp; Effort</span>
+          <span class="section-title">Model &amp; Effort của Codex</span>
           <span class="section-sub">Điều khiển lượt Codex đọc và soạn yêu cầu; không đổi chất lượng PNG của GPT Image.</span>
         </div>
         <span class="slider-label field-gap">Model</span>
@@ -363,7 +367,7 @@
           <span class="section-sub">Áp dụng khi chỉnh sửa vùng chọn</span>
         </div>
 
-        <span class="group-title">GỬI CHO GPT IMAGE</span>
+        <span class="group-title">GỬI CHO MODEL ẢNH</span>
         <div class="option">
           <sp-checkbox id="selection-guide" checked>Gửi bản đồ vùng chọn</sp-checkbox>
           <span class="option-hint">Ảnh đen trắng giúp model sửa đúng chỗ</span>

@@ -128,7 +128,7 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
 
 Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn vùng khác hoặc tài liệu khác. Mỗi lần bấm là một dòng trong danh sách tác vụ; ảnh, mô tả, tham chiếu và cài đặt được giữ lại đúng như lúc bấm.
 
-- GPT Image chạy tối đa 3 ảnh cùng lúc, Nano Banana và Flow mỗi bên 1 ảnh; phần còn lại xếp hàng. Danh sách nhận tối đa 8 tác vụ chưa xong.
+- Codex chạy tối đa 3 ảnh cùng lúc, ChatGPT 2 ảnh, Nano Banana và Flow mỗi bên 1 ảnh; phần còn lại xếp hàng. Danh sách nhận tối đa 8 tác vụ chưa xong.
 - Ảnh xong được đặt lần lượt vào đúng tài liệu gốc, giữ nguyên tài liệu và layer bạn đang chọn. Photoshop đang bận (hộp thoại, Free Transform…) thì panel tự thử lại trong 10 phút.
 - Tài liệu gốc đã đóng hoặc đổi kích thước: ảnh được giữ trong danh sách, bấm **↓** (ghép lại) hoặc **↗** (mở ảnh riêng) mà không tốn thêm lượt.
 - Hai vùng chồng nhau vẫn chạy được, nhưng ảnh sau không thấy kết quả của ảnh trước.
@@ -191,7 +191,7 @@ trả về. Model vẫn có thể thay đổi hình học bên trong mask.
 
 ## Nano Banana 3 qua tài khoản Google
 
-Ngay trên nút chạy có mục **Model**: **GPT** (GPT Image), **NB3** (Nano Banana 3 qua Antigravity) và **Flow** (Nano Banana 3 qua Google Flow, xem mục sau). Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
+Ngay trên nút chạy có mục **Model**: **ChatGPT** (GPT Image qua trang ChatGPT, xem mục *ChatGPT web*), **Codex** (GPT Image qua Codex, trước đây tên là GPT), **NB3** (Nano Banana 3 qua Antigravity) và **Flow** (Nano Banana 3 qua Google Flow, xem mục sau). Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
 
 1. Trong panel, mở **Cài đặt → Nano Banana 3 · Google**, bấm **Kiểm tra**. Nếu máy chưa có Antigravity CLI, bấm **Cài Antigravity CLI**: Connector chạy script cài chính thức của Google cho riêng người dùng này, không cần quyền Administrator, rồi mở bước đăng nhập.
 2. Đăng nhập Google. Nếu máy đã có CLI, bấm **Đăng nhập Google** hoặc chạy `agy login`.
@@ -209,7 +209,7 @@ Flow dùng hạn mức tạo ảnh của gói Google AI, tách khỏi hạn mứ
 Cần Google Chrome 144 trở lên. Trong **Cài đặt → Google Flow**, làm lần lượt:
 
 1. **1 · Đăng nhập**: mở cửa sổ Chrome riêng để bạn đăng nhập Google; trong lúc đó Connector không kết nối vào cửa sổ. Lần đầu Connector tải thêm thư viện `playwright-core` từ npm (khoảng 14 MB).
-2. **2 · Cho phép**: mở trang hướng dẫn trong cửa sổ đó. Bấm **Sao chép**, dán `chrome://inspect/#remote-debugging` vào tab mới (Chrome không cho phần mềm tự mở địa chỉ này), rồi đánh dấu **Allow remote debugging for this browser instance**. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ FLOW CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
+2. **2 · Cho phép**: mở trang hướng dẫn trong cửa sổ đó. Bấm **Sao chép**, dán `chrome://inspect/#remote-debugging` vào tab mới (Chrome không cho phần mềm tự mở địa chỉ này), rồi đánh dấu **Allow remote debugging for this browser instance**. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ CHROME CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
 3. **3 · Kết nối**: Chrome hỏi, bấm **Allow**. Connector giữ kết nối này; Chrome sẽ hỏi lại khi mở lại Connector hoặc cửa sổ Flow.
 
 Sau đó chọn **Flow** ở mục Model. Cỡ ảnh: **⚡ 1K** (Thinking Low, nhanh nhất), **1K** hoặc **2K** (Thinking Medium). Chọn 2–4 biến thể thì Flow tạo cùng lúc trong một lượt.
@@ -226,6 +226,22 @@ Lần đầu gửi ảnh lên, Flow hỏi về quyền dùng ảnh. Connector d�
 - Flow đổi giao diện thì tính năng này có thể ngừng chạy cho tới khi TTPQ cập nhật.
 
 Cách thao tác trang Flow được phỏng theo [flow-mcp](https://github.com/GTAI-1/flow-mcp) (giấy phép ISC, Copyright (c) 2026 GTAI-1); toàn văn giấy phép nằm ở đầu `flow.mjs`.
+
+## ChatGPT web (thử nghiệm)
+
+Tạo ảnh bằng một đoạn chat trên trang ChatGPT, trong cùng cửa sổ Chrome riêng với Google Flow. Cần Google Chrome 144 trở lên. Trong **Cài đặt → ChatGPT web**:
+
+1. **1 · Đăng nhập**: tự đăng nhập ChatGPT trong cửa sổ Chrome vừa mở.
+2. **2 · Cho phép**: giống bước 2 của Google Flow; bỏ qua nếu đã làm cho Flow.
+3. **3 · Kết nối**: Chrome hỏi thì bấm **Allow**.
+
+Sau đó chọn **ChatGPT** ở mục Model.
+
+- **Rủi ro:** điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động. Tài khoản có thể bị hạn chế, kể cả phần Codex nếu dùng cùng tài khoản.
+- Mỗi ảnh là một đoạn chat mới và nằm trong lịch sử ChatGPT; xóa ở đó khi không cần. Tối đa 2 ảnh chạy cùng lúc, mỗi ảnh một tab riêng; đoạn chat bạn tự mở trong cửa sổ đó không bị đụng tới.
+- **Mức trả lời** chọn trong Cài đặt → ChatGPT web: **Instant** (mặc định, nhanh nhất), các mức suy nghĩ lâu hơn mà tài khoản có, hoặc **Theo cửa sổ Chrome**. Danh sách được đọc khi bấm **3 · Kết nối**. ChatGPT nhớ mức này cho cả tài khoản, nên các đoạn chat mới của bạn cũng theo mức vừa chọn.
+- Để cửa sổ Chrome mở và không thao tác trong các tab ChatGPT do Connector mở khi đang tạo ảnh. Gặp yêu cầu xác minh thì Connector dừng và đưa cửa sổ lên để bạn tự xử lý.
+- ChatGPT đổi giao diện thì tính năng này có thể ngừng chạy cho tới khi TTPQ cập nhật.
 
 ## Cập nhật plugin khi Photoshop đang mở
 

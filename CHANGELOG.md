@@ -1,5 +1,10 @@
 # Thay đổi
 
+## Chưa phát hành
+- Thêm ChatGPT web (thử nghiệm): tạo ảnh bằng chế độ chat trên trang ChatGPT, trong cùng cửa sổ Chrome riêng với Google Flow. Chạy tối đa 2 ảnh cùng lúc, chọn được mức trả lời (Instant hoặc các mức suy nghĩ lâu hơn). Thiết lập trong Cài đặt → ChatGPT web.
+- Lưu ý: điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động; tài khoản có thể bị hạn chế.
+- Nút model "GPT" đổi tên thành "Codex".
+
 ## 0.9.1
 - Google Flow: sửa lỗi đã đăng nhập mà bước "3 · Kết nối" vẫn báo chưa đăng nhập. Nếu Flow không hiện nút New project, panel hướng dẫn tự mở một dự án để dùng.
 - Google Flow: bước "2 · Cho phép" có trang hướng dẫn rõ từng bước, kèm nút sao chép địa chỉ cần mở. Bước đã xong hiện dấu ✓.
