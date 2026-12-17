@@ -58,7 +58,16 @@
     .swap-tile.named { width: 80px; }
     .swap-tile.named img { width: 78px; height: 64px; }
     .swap-tile-name { display: block; padding: 1px 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; }
-    #swap-who { box-sizing: border-box; margin-bottom: 5px; }
+    #rewrite[hidden], #rewrite-result[hidden] { display: none; }
+    .rewrite-result { display: flex; align-items: flex-start; justify-content: space-between; margin: 3px 0 5px; }
+    .rewrite-result[hidden] { display: none; }
+    .rewrite-result .hint { flex: 1; margin: 3px 6px 0 0; }
+    .rewrite-result .chip { flex-shrink: 0; margin: 0; }
+    #swap-who-row { display: flex; flex-direction: row; align-items: center; margin-bottom: 5px; }
+    #swap-who-row[hidden], #prompt-hint[hidden], #cmyk-custom-label[hidden] { display: none; }
+    #swap-who { box-sizing: border-box; flex: 1; min-width: 0; width: auto; }
+    .inline-label { flex-shrink: 0; margin-right: 6px; font-size: 12px; color: #c3c6d0; }
+    #prompt-hint { margin: 2px 0 5px; }
     #preview-send[hidden], #send-preview[hidden] { display: none; }
     #send-preview { margin: 8px 0; padding: 8px; border: 1px solid #494b54; border-radius: 6px; }
     #send-preview-images { display: flex; flex-wrap: wrap; }
@@ -83,9 +92,22 @@
     #tasks[hidden], #task-clear[hidden], .task-bar[hidden], .task-details[hidden] { display: none; }
     #tasks { margin-top: 8px; }
     #task-count { flex: 1; }
-    .task-card { display: flex; flex-direction: row; margin-top: 5px; padding: 6px 8px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
-    .task-image { flex-shrink: 0; width: 40px; height: 40px; margin-right: 8px; object-fit: cover; border-radius: 4px; background: #3b3c43; }
-    .task-body { flex: 1; min-width: 0; }
+    #task-strip { display: flex; flex-direction: row; flex-wrap: wrap; }
+    .task-tile { position: relative; box-sizing: border-box; width: 36px; height: 36px; margin: 4px 3px 0 0; border: 2px solid #55585f; border-radius: 6px; background: #3b3c43; overflow: hidden; cursor: pointer; }
+    .task-tile[data-state="running"] { border-color: #4b9cf5; }
+    .task-tile[data-state="done"] { border-color: #4f9c84; }
+    .task-tile[data-state="warning"] { border-color: #f0b45b; }
+    .task-tile[data-state="failed"] { border-color: #e5645f; }
+    .task-tile[aria-expanded="true"] { border-color: #ffffff; }
+    .task-image { display: block; width: 32px; height: 32px; object-fit: cover; }
+    .task-name { display: block; padding: 2px; font-size: 9px; line-height: 10px; color: #c3c6d0; }
+    .task-mark { position: absolute; right: 0; top: 0; padding: 0 3px; font-size: 10px; line-height: 13px; font-weight: 700; color: #ffffff; background: #222326; border-radius: 0 0 0 4px; }
+    .task-tile .task-bar { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; border-radius: 0; }
+    .task-card { margin-top: 5px; padding: 5px 8px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
+    .task-card[hidden] { display: none; }
+    .task-line { display: flex; flex-direction: row; align-items: center; }
+    .task-line .task-stage { flex: 1; min-width: 0; margin: 0 4px 0 0; }
+    .task-line .task-actions { flex-shrink: 0; flex-wrap: nowrap; margin: 0; }
     .task-head { display: flex; flex-direction: row; }
     .task-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
     .task-time { flex-shrink: 0; margin-left: 6px; color: #c3c6d0; }
@@ -279,7 +301,8 @@
           <sp-dropdown id="cmyk-profile" placeholder="Japan Color 2001 Coated" aria-label="Profile CMYK">
             <sp-menu id="cmyk-profile-menu" slot="options"></sp-menu>
           </sp-dropdown>
-          <input id="cmyk-custom" type="text" placeholder="Tên profile đã cài, ví dụ PSO Coated v3" hidden>
+          <span id="cmyk-custom-label" class="option-hint flush" hidden>Tên profile đã cài, ví dụ PSO Coated v3</span>
+          <input id="cmyk-custom" type="text" aria-label="Tên profile đã cài" hidden>
           <p id="cmyk-profile-hint" class="option-hint flush"></p>
           <span class="field-label">Màu ngoài dải in</span>
           <sp-dropdown id="cmyk-intent" aria-label="Rendering intent">
@@ -484,7 +507,8 @@
       </div>
       <div id="swap-picker" hidden>
         <div id="swap-search-row">
-          <input id="swap-search" type="text" placeholder="Tìm nhân vật…" aria-label="Tìm nhân vật">
+          <span class="inline-label">Tìm</span>
+          <input id="swap-search" type="text" aria-label="Tìm nhân vật">
           <sp-action-button id="swap-more" class="chip" aria-expanded="false" title="Lấy ảnh từ máy, từ layer, hoặc đổi thư mục nhân vật">＋</sp-action-button>
         </div>
         <div id="swap-sources" class="chip-row" hidden>
@@ -499,9 +523,16 @@
     <div class="row">
       <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
       <sp-action-button id="swap-who-toggle" class="chip" aria-expanded="false" aria-controls="swap-who" title="Khi vùng chọn có nhiều người: ghi rõ người cần thay" hidden>＋ Thay ai?</sp-action-button>
+      <sp-action-button id="rewrite" class="chip" title="Codex xem vùng chọn và viết ý của bạn thành mô tả rõ ràng. Không tạo ảnh.">✨ Viết rõ</sp-action-button>
     </div>
-    <input id="swap-who" type="text" maxlength="200" placeholder="Thay ai? Ví dụ: người ngồi bên trái" aria-label="Người cần thay trong ảnh" hidden>
-    <textarea id="prompt" maxlength="2400" placeholder="Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt"></textarea>
+    <div id="swap-who-row" hidden>
+      <span class="inline-label">Thay</span>
+      <input id="swap-who" type="text" maxlength="200" title="Ví dụ: người ngồi bên trái" aria-label="Người cần thay trong ảnh, ví dụ: người ngồi bên trái" hidden>
+    </div>
+    <!-- No native placeholder in text fields: on Windows UXP lets the user click into it and edit it like real text. -->
+    <textarea id="prompt" maxlength="2400" aria-describedby="prompt-hint"></textarea>
+    <p id="prompt-hint" class="hint"></p>
+    <div id="rewrite-result" class="rewrite-result" hidden></div>
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
     <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>
     <div id="provider-row" class="row" hidden>
@@ -530,7 +561,8 @@
         <span id="task-count" class="field-label" role="status">Tác vụ ảnh</span>
         <sp-action-button id="task-clear" quiet hidden title="Bỏ các tác vụ đã xong khỏi danh sách, không xóa layer">Dọn mục đã xong</sp-action-button>
       </div>
-      <div id="task-list" role="list"></div>
+      <div id="task-strip" role="group" aria-label="Các tác vụ ảnh"></div>
+      <div id="task-list"></div>
     </div>
     <div id="job-state" hidden style="display: none">
       <div class="row">

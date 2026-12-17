@@ -10,6 +10,7 @@ import {
 import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginInstall, pluginState } from './updater.mjs';
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
+import { checkWish, rewritePrompt } from './rewrite.mjs';
 import { antigravityImage, antigravityInfo, antigravityInstall, antigravityLogin } from './antigravity.mjs';
 import { disconnect as disconnectChrome, using as usingChrome } from './chrome.mjs';
 import { flowAllow, flowConnect, flowImage, flowInfo, flowLogin } from './flow.mjs';
@@ -159,6 +160,17 @@ async function handle(directory, signal) {
     if (payload?.type === 'chat-allow') { reply = await chatAllow(); break job; }
     if (payload?.type === 'chat-connect') { reply = await chatConnect(signal); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
+    if (payload?.type === 'rewrite') {
+      checkWish(payload);
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-rewrite-'));
+      // Same checks and numbering as an image job; only its prompt is not needed here.
+      const { source, guide, references } = await prepareImage({ ...payload, prompt: '' }, directory, workspace);
+      reply = await rewritePrompt({
+        payload, workspace, images: { source, guide, references }, signal,
+        roles: references.map((_, index) => referenceRoleGuidance.get(payload.referenceRoles?.[index] ?? '')),
+      });
+      break job;
+    }
     if (!status && (payload?.type !== 'image' || typeof payload.prompt !== 'string' ||
         !payload.prompt.trim() ||
         (payload.source !== undefined && typeof payload.source !== 'string'))) {
@@ -296,6 +308,7 @@ async function statusReply(request, account) {
     photoshopRestart: true,
     clipboard: true,
     photoshopAgent: true,
+    rewrite: true,
     antigravity: true,
     antigravityInstall: true,
     flow: true,
@@ -468,6 +481,7 @@ async function jobKind(directory) {
     if ((await lstat(file)).size > maxBody) return 'light'; // handle() refuses it
     const payload = JSON.parse(await readFile(file, 'utf8'));
     if (payload?.type === 'image') return Object.hasOwn(parallelImages, payload.provider) ? payload.provider : 'codex';
+    if (payload?.type === 'rewrite') return 'rewrite';
     return lightJobs.has(payload?.type) ? 'light' : 'exclusive';
   } catch {
     return 'light';
@@ -478,7 +492,8 @@ function mayStart(kind, exclusiveWaiting) {
   const kinds = [...running.values()].map(job => job.kind);
   if (kind === 'exclusive') return kinds.length === 0;
   if (kinds.includes('exclusive')) return false;
-  if (kind === 'light') return !kinds.includes('light');
+  // One at a time, next to images and short jobs.
+  if (kind === 'light' || kind === 'rewrite') return !kinds.includes(kind);
   return !exclusiveWaiting && kinds.filter(other => other === kind).length < parallelImages[kind];
 }
 

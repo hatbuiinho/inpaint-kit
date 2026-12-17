@@ -77,7 +77,7 @@ async function findSession() {
 }
 
 const callDeadlines = { status: 20_000, 'codex-info': 45_000, logout: 30_000, login: 16 * 60_000,
-  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'flow-info': 30_000, 'flow-login': 7 * 60_000, 'flow-allow': 30_000, 'flow-connect': 7 * 60_000, 'chat-info': 30_000, 'chat-login': 7 * 60_000, 'chat-allow': 30_000, 'chat-connect': 7 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000 };
+  'codex-update': 15 * 60_000, 'codex-rollback': 15 * 60_000, image: 360_000, 'antigravity-info': 60_000, 'antigravity-login': 30_000, 'antigravity-install': 11 * 60_000, 'flow-info': 30_000, 'flow-login': 7 * 60_000, 'flow-allow': 30_000, 'flow-connect': 7 * 60_000, 'chat-info': 30_000, 'chat-login': 7 * 60_000, 'chat-allow': 30_000, 'chat-connect': 7 * 60_000, 'copy-image': 90_000, 'ps-agent': 45 * 60_000, rewrite: 120_000 };
 
 // The Connector runs these alone, so they wait until no image is being made.
 const exclusiveJobs = new Set(['login', 'logout', 'codex-update', 'codex-rollback', 'app-update', 'app-rollback',
@@ -1125,7 +1125,7 @@ async function createImage(edit) {
     payload = request.payload;
     const overlaps = ({ bounds: a }, { bounds: b }) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     if (tasks.some(other => taskActive(other) && other.selection?.id === task.selection.id && overlaps(other.selection, task.selection))) {
-      warning = ' ⚠ Vùng này chồng lên một tác vụ chưa xong; ảnh mới sẽ không thấy kết quả của tác vụ đó.';
+      warning = ' ⚠ Vùng này chồng lên một tác vụ chưa xong, ảnh mới sẽ không thấy kết quả đó.';
     }
   } else {
     const ratioIndex = byId('aspect-ratio').selectedIndex;
@@ -1158,9 +1158,135 @@ async function createImage(edit) {
     ...(attachments.length ? { references: attachments.map(file => file.name),
       files: Object.fromEntries(attachments.map(file => [file.name, file.bytes])) } : {}),
   };
+  task.referenceNames = references.map(reference => reference.character ?? '');
   task.payload = { ...task.request, ...providerSettings() };
   addTask(task, edit ? variantChoice : 1);
-  return 'Đã thêm vào danh sách tác vụ. Có thể chọn vùng khác và chạy tiếp.' + warning;
+  return 'Đã thêm tác vụ.' + warning;
+}
+
+// ---- "✨ Viết rõ": Codex turns a short wish into a clear description, shown in the box before anything runs ----
+// button starts and stops it; result is the line under the field with Codex's note and the way back.
+// gather() returns what Codex should look at; it runs after the wish was read.
+function createRewriter({ field, button, result, gather, grow }) {
+  const label = button.textContent;
+  let state; // { original, rewritten, note, shown }
+  let working = false;
+
+  function paint() {
+    syncPromptHint();
+    result.textContent = '';
+    result.hidden = !state;
+    if (!state) return;
+    const original = state.shown === 'original';
+    result.appendChild(el('p', { class: 'hint' }, original ? 'Đang dùng câu gốc.' : state.note || 'Đã viết rõ. Xem lại rồi chạy.'));
+    const back = el('sp-action-button', { class: 'chip', title: original ? 'Dùng lại bản Codex viết' : 'Quay về câu bạn đã gõ' },
+      original ? '↪ Bản viết rõ' : '↩ Câu gốc');
+    back.addEventListener('click', () => {
+      // Changes made by hand stay with the version they were made in.
+      state[state.shown] = field.value ?? '';
+      state.shown = original ? 'rewritten' : 'original';
+      field.value = state[state.shown];
+      paint();
+    });
+    result.appendChild(back);
+  }
+
+  function reset() {
+    if (!state) return;
+    state = undefined;
+    grow?.(null);
+    paint();
+  }
+
+  function use(original, reply) {
+    state = { original, rewritten: reply.prompt, note: reply.understood ?? '', shown: 'rewritten' };
+    field.value = reply.prompt;
+    grow?.(reply.prompt);
+    paint();
+  }
+
+  async function rewrite() {
+    const typed = field.value ?? '';
+    const wish = typed.trim();
+    if (!wish) throw new Error('Gõ vài chữ về điều bạn muốn trước, ví dụ "cho áo đẹp hơn".');
+    if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
+    const session = await findSession();
+    if (session.name !== connectedSession || !account?.rewrite) await checkConnection(session);
+    if (!account?.rewrite) throw new Error('Connector chưa hỗ trợ Viết rõ. Cập nhật trong Cài đặt → Phiên bản.');
+    if (account.auth !== 'chatgpt') {
+      const error = new Error('Viết rõ dùng Codex, cần đăng nhập ChatGPT trước.');
+      error.needsLogin = true;
+      throw error;
+    }
+    cancelRequested = false;
+    showStatus('Codex đang xem ảnh và viết lại…');
+    let reply;
+    try {
+      const request = await gather();
+      if (cancelRequested) return 'Đã dừng. Câu của bạn vẫn giữ nguyên.';
+      reply = await call({ type: 'rewrite', text: wish, ...request }, session);
+    } catch (error) {
+      if (cancelRequested) return 'Đã dừng. Câu của bạn vẫn giữ nguyên.';
+      throw error;
+    }
+    if (field.value !== typed) {
+      const now = field.value ?? '';
+      return { text: 'Bạn đã sửa mô tả trong lúc chờ nên panel giữ câu của bạn.', action: { label: 'Dùng bản viết rõ', onClick: () => { use(now, reply); showStatus(''); } } };
+    }
+    use(typed, reply);
+    return '';
+  }
+
+  button.addEventListener('click', () => {
+    if (working) {
+      cancelRequested = true;
+      void requestCancel();
+      return;
+    }
+    if (busy) return;
+    working = true;
+    button.textContent = 'Dừng';
+    void run(rewrite).finally(() => {
+      working = false;
+      button.textContent = label;
+    });
+  });
+  return { reset };
+}
+
+async function gatherForRewrite() {
+  const attachments = await snapshotReferences();
+  const request = {
+    mode: !editMode ? 'generate' : activeSelectionAction === 'fill' ? 'fill' : 'edit',
+    referenceRoles: references.map(reference => reference.role ?? ''),
+    referenceNames: references.map(reference => reference.character ?? ''),
+    references: attachments.map(file => file.name),
+    files: Object.fromEntries(attachments.map(file => [file.name, file.bytes])),
+  };
+  if (!editMode) return request;
+  await ensureRgbDocument('Viết rõ');
+  let selection;
+  try {
+    // The map is always sent: "cái này" only makes sense together with it.
+    selection = await captureSelection({
+      withGuide: true, context: Number(byId('context-amount').value) / 100,
+      maskAmount: Number(byId('mask-amount').value), keepSelection: false,
+    });
+  } catch (error) {
+    throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
+  }
+  return { ...request, source: selection.square.source, selectionGuide: selection.guide };
+}
+
+// The pictures of a task as they were sent the first time.
+function rewriteRequestOf(task) {
+  const { source, selectionGuide, references: names = [], referenceRoles, files } = task.request;
+  return {
+    mode: !task.edit ? 'generate' : task.fill ? 'fill' : 'edit',
+    ...(source ? { source, ...(selectionGuide ? { selectionGuide } : {}) } : {}),
+    references: names, files, referenceNames: task.referenceNames ?? [],
+    ...(referenceRoles ? { referenceRoles } : {}),
+  };
 }
 
 // ---- Task list: several images at once, each with its own copy of the request ----
@@ -1196,6 +1322,7 @@ function addTask(task, count) {
   task.settled = false;
   buildTaskCard(task);
   tasks.unshift(task);
+  if (!selectedTask?.editor) selectedTask = task;
   pumpTasks();
 }
 
@@ -1325,6 +1452,8 @@ async function settleTask(task) {
   }
   const last = task.units.filter(unit => unit.error && unit.state === 'failed').pop();
   task.failure = last ? errorAction(last.error) : undefined;
+  // A failure needs a decision, so it comes forward; a form being filled in stays.
+  if (last && !selectedTask?.editor) selectedTask = task;
   makeRoom(0);
   const finished = tasks.filter(item => item.settled && !item.editor);
   for (const old of finished.slice(finishedTaskLimit)) removeTask(old);
@@ -1381,9 +1510,21 @@ function openRerun(task) {
     paint();
   }, { check: false });
   paint();
-  task.editor = el('div', { class: 'task-rerun' }, field, el('span', { class: 'task-stage' }, 'Model (chọn được nhiều)'), models,
+  const clearer = [];
+  if (!task.swap) {
+    const button = el('sp-action-button', { class: 'chip', title: 'Codex xem ảnh của tác vụ này và viết ý của bạn thành mô tả rõ ràng. Không tạo ảnh.' }, '✨ Viết rõ');
+    const result = el('div', { class: 'rewrite-result' });
+    result.hidden = true;
+    createRewriter({ field, button, result, gather: () => {
+      if (!task.request) throw new Error('Tác vụ này không còn giữ ảnh gốc. Chọn lại vùng rồi chạy mới.');
+      return rewriteRequestOf(task);
+    }, grow: text => { field.style.height = text ? rewriteHeight(field, text, 56) + 'px' : ''; } });
+    clearer.push(result, button);
+  }
+  task.editor = el('div', { class: 'task-rerun' }, field, ...clearer, el('span', { class: 'task-stage' }, 'Model (chọn được nhiều)'), models,
     ...(task.edit ? [el('span', { class: 'task-stage' }, 'Biến thể mỗi model'), counts] : []), actions);
-  task.view.body.appendChild(task.editor);
+  task.view.root.appendChild(task.editor);
+  selectedTask = task;
   renderTasks();
   field.focus?.();
 }
@@ -1407,9 +1548,9 @@ function rerunTask(task, instruction, providers, count) {
     throw new Error('Tài liệu gốc đã đóng hoặc đổi kích thước. Chọn lại vùng rồi chạy mới.');
   }
   for (const provider of providers) {
-    const { edit, title, fill, swap, request, promptFor, selection, generation, preview, documentName, note } = task;
+    const { edit, title, fill, swap, request, referenceNames, promptFor, selection, generation, preview, documentName, note } = task;
     addTask({
-      edit, title, fill, swap, request, promptFor, selection, generation, preview, documentName, note, instruction,
+      edit, title, fill, swap, request, referenceNames, promptFor, selection, generation, preview, documentName, note, instruction,
       provider, providerLabel: providerName(provider), compared: providers.length > 1,
       timing: { ...task.timing },
       payload: { ...request, prompt: promptFor(instruction), ...providerSettings(provider) },
@@ -1450,6 +1591,8 @@ function cancelTask(task) {
 function removeTask(task) {
   tasks = tasks.filter(item => item !== task);
   task.view.root.remove();
+  task.view.tile.remove();
+  if (selectedTask === task) selectedTask = null;
   renderTasks();
 }
 
@@ -1476,14 +1619,42 @@ function buildTaskCard(task) {
     actions: el('div', { class: 'task-actions' }), details: el('p', { class: 'task-details', hidden: true }),
   };
   view.bar = el('div', { class: 'task-bar', 'aria-hidden': 'true' }, view.fill);
-  view.body = el('div', { class: 'task-body' }, el('div', { class: 'task-head' }, view.title, view.time), view.stage, view.bar, view.actions, view.details);
-  view.root = el('div', { class: 'task-card', role: 'listitem' },
-    task.preview ? el('img', { class: 'task-image', src: task.preview, alt: '' }) : null, view.body);
+  view.mark = el('span', { class: 'task-mark' });
+  view.tile = el('div', { class: 'task-tile', role: 'button', tabindex: '0' },
+    task.preview ? el('img', { class: 'task-image', src: task.preview, alt: '' }) : el('span', { class: 'task-name' }, (task.instruction || task.title).slice(0, 18)),
+    view.mark, view.bar);
+  const toggle = () => selectTask(selectedTask === task ? null : task);
+  view.tile.addEventListener('click', toggle);
+  view.tile.addEventListener('keydown', event => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    toggle();
+  });
+  view.root = el('div', { class: 'task-card' }, el('div', { class: 'task-head' }, view.title, view.time),
+    el('div', { class: 'task-line' }, view.stage, view.actions), view.details);
   view.details.hidden = true;
   task.view = view;
-  const list = byId('task-list');
-  list.insertBefore(view.root, list.firstChild ?? null);
+  const strip = byId('task-strip');
+  strip.insertBefore(view.tile, strip.firstChild ?? null);
+  byId('task-list').appendChild(view.root);
 }
+
+// Every task is a small tile; only the chosen one shows its text and buttons.
+let selectedTask = null;
+
+function selectTask(task) {
+  selectedTask = task;
+  renderTasks();
+}
+
+function taskState(task) {
+  if (!task.settled) return task.units.some(unit => unit.state === 'running' || unit.state === 'importing') ? 'running' : 'queued';
+  if (task.units.some(unit => unit.state === 'failed')) return 'failed';
+  const done = task.units.filter(unit => unit.state === 'done');
+  return !done.length ? 'cancelled' : done.some(unit => unit.result.misaligned) ? 'warning' : 'done';
+}
+
+const taskMarks = { queued: '…', running: '', done: '✓', warning: '!', failed: '✗', cancelled: '–' };
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -1580,8 +1751,17 @@ function renderTasks() {
     setText(view.title, [task.title + (task.units.length > 1 ? ' ×' + task.units.length : ''), task.providerLabel, task.documentName].filter(Boolean).join(' · '));
     const time = task.settled ? task.duration : task.startedAt ? Date.now() - task.startedAt : null;
     setText(view.time, time == null ? '' : clock(time));
-    setText(view.stage, taskSummary(task));
+    const summary = taskSummary(task);
+    const state = taskState(task);
+    setText(view.stage, summary);
+    setText(view.mark, taskMarks[state] + (task.units.length > 1 ? '×' + task.units.length : ''));
+    view.mark.style.display = view.mark.textContent ? 'block' : 'none';
     view.bar.hidden = task.settled;
+    view.root.hidden = task !== selectedTask;
+    const label = view.title.textContent + (task.instruction ? ' · ' + task.instruction.slice(0, 80) : '') + '\n' + summary;
+    for (const [name, value] of [['data-state', state], ['aria-expanded', String(task === selectedTask)], ['title', label], ['aria-label', label]]) {
+      if (view.tile.getAttribute(name) !== value) view.tile.setAttribute(name, value);
+    }
     const expected = expectedImageMs(task.provider);
     const share = task.units.reduce((sum, unit) => sum + (unit.state === 'queued' ? 0
       : unit.state === 'running' ? Math.min(0.97, (Date.now() - unit.startedAt) / expected) : 1), 0) / task.units.length;
@@ -1659,7 +1839,9 @@ function renderHistory() {
           showStatus(error.message);
         }
       }
+      promptRewriter.reset();
       byId('prompt').value = item.swap && item.swap.who == null ? '' : item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
+      syncPromptHint();
       byId('prompt').focus?.();
     });
     list.appendChild(button);
@@ -1894,6 +2076,7 @@ function currentCmykPreview(doc) {
 function renderCmyk(doc) {
   const choice = cmykChoices[cmykSettings.profile] ?? cmykChoices[0];
   byId('cmyk-custom').hidden = !choice.custom;
+  byId('cmyk-custom-label').hidden = !choice.custom;
   byId('cmyk-profile-hint').textContent = choice.hint;
   byId('cmyk-intent-hint').textContent = psTools.intents[cmykSettings.intent]?.hint ?? '';
   const blocker = doc ? psTools.cmykBlocker(doc) : 'Chưa mở ảnh.';
@@ -2456,7 +2639,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
-    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent),
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent), rewrite: Boolean(reply.rewrite),
     flow: Boolean(reply.flow), chatWeb: Boolean(reply.chatWeb), antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
     parallelImages: reply.parallelImages ?? null,
   };
@@ -3918,6 +4101,7 @@ async function chooseProfileFolder() {
 
 byId('choose-profile-folder').addEventListener('click', () => run(chooseProfileFolder));
 byId('prompt').addEventListener('input', () => {
+  if (!(byId('prompt').value ?? '').trim()) promptRewriter.reset();
   renderProfileSuggestions();
 });
 byId('prompt').addEventListener('keydown', event => {
@@ -4054,6 +4238,7 @@ function showSwapWho(text) {
 function setSwapWhoOpen(open) {
   const swap = activeSelectionAction === 'swap' && editMode && !toolsMode;
   byId('swap-who').hidden = !swap || !open;
+  byId('swap-who-row').hidden = !swap || !open;
   byId('swap-who-toggle').hidden = !swap;
   byId('swap-who-toggle').setAttribute('aria-expanded', String(open));
   byId('swap-who-toggle').textContent = open ? '✕ Thay ai?' : '＋ Thay ai?';
@@ -4264,19 +4449,45 @@ let chatWeb = null;
 let chatLevel = localStorage.getItem('ttpq.chat-level') ?? 'instant'; // '' keeps what the Chrome window is set to
 let flowSize = ['fast', '1k'].find(id => id === localStorage.getItem('ttpq.flow-size')) ?? '2k';
 
+// Tall enough to read the new description without scrolling; UXP has no reliable scrollHeight.
+function rewriteHeight(field, text, least) {
+  const perLine = Math.max(20, ((field.getBoundingClientRect?.().width || 270) - 20) / 6.4);
+  return Math.max(least, Math.min(180, Math.ceil(text.length / perLine) * 17 + 18));
+}
+
+let heightBeforeRewrite;
+const promptRewriter = createRewriter({
+  field: byId('prompt'), button: byId('rewrite'), result: byId('rewrite-result'), gather: gatherForRewrite,
+  grow(text) {
+    const { style } = byId('prompt');
+    heightBeforeRewrite ??= style.height;
+    style.height = text ? rewriteHeight(byId('prompt'), text, parseInt(heightBeforeRewrite, 10) || 64) + 'px' : heightBeforeRewrite;
+    if (!text) heightBeforeRewrite = undefined;
+  },
+});
+
+// Stays while the first words are typed: the footer grows upward, so hiding it then would move the field.
+function syncPromptHint() {
+  byId('prompt-hint').hidden = Boolean((byId('prompt').value ?? '').trim());
+}
+byId('prompt').addEventListener('blur', syncPromptHint);
+
 function updatePromptComposer() {
   const swap = activeSelectionAction === 'swap';
+  promptRewriter.reset();
+  byId('rewrite').hidden = toolsMode || (swap && editMode);
   const fill = activeSelectionAction === 'fill';
   syncSwapReference(swap && editMode && !toolsMode);
   setSwapWhoOpen(Boolean(swapWhoText()));
   byId('prompt-label').textContent = toolsMode ? 'Yêu cầu cho Codex · Photoshop'
     : !editMode ? 'Mô tả ảnh' : swap ? 'Yêu cầu thêm (không bắt buộc)'
       : fill ? 'Mô tả nội dung điền (không bắt buộc)' : 'Mô tả chỉnh sửa';
-  byId('prompt').placeholder = toolsMode ? 'Ví dụ: Gom các layer InpaintKit vào group "Kết quả"'
-    : !editMode ? 'Ví dụ: Một khung truyện trong sân chùa lúc bình minh'
+  byId('prompt-hint').textContent = toolsMode ? 'Ví dụ: gom các layer InpaintKit vào một group'
+    : !editMode ? 'Ví dụ: khung truyện trong sân chùa lúc bình minh'
       : swap ? 'Ví dụ: cho cười nhẹ, giữ cặp kính'
-        : fill ? 'Để trống để điền theo cảnh, hoặc mô tả nội dung cần tạo'
-          : 'Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt';
+        : fill ? 'Để trống để điền theo cảnh xung quanh'
+          : 'Ví dụ: đổi chiếc cốc bên trái sang xanh cobalt';
+  syncPromptHint();
 }
 
 function setSelectionAction(action) {

@@ -126,9 +126,18 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
    Layer kết quả giữ toàn bộ vùng cắt đã chỉnh màu, chỉ mask che bớt, nên có thể vẽ mask rộng thêm mà không lộ mép. Mỗi lần sửa, vùng chọn được lưu vào channel `TTPQ · Vùng chọn gần nhất`; nút **↺ Vùng chọn cũ** nạp lại vùng chọn đó. Mục **Gần đây** lưu 8 mô tả gần nhất để dùng lại.
 6. Trong **Tạo ảnh**, chọn tỉ lệ **Tự động**, **Vuông**, **Dọc**, **Ngang** hoặc **Theo canvas đang mở**. Nếu ảnh trả về khác tỉ lệ đã chọn, panel cắt giữa ảnh, không kéo méo. Kết quả có thể mở thành tài liệu riêng hoặc đặt dưới dạng **Smart Object** nhúng vào tài liệu đang mở lúc bấm tạo. Nếu không đặt được, panel giữ ảnh đã tạo trong tài liệu riêng. Dùng **Save As** để lưu. **Hủy** dừng việc chờ ảnh và yêu cầu helper dừng tiến trình Codex; không bảo đảm hoàn lại hạn mức đã sử dụng.
 
+## ✨ Viết rõ
+
+Gõ ý muốn ngắn (ví dụ "cho áo đẹp hơn") rồi bấm **✨ Viết rõ** cạnh ô mô tả. Codex xem vùng chọn và ảnh tham chiếu, viết lại thành mô tả cụ thể và đặt vào ô; chưa có ảnh nào được tạo. Xem, sửa nếu cần rồi bấm chạy với model bất kỳ.
+
+- Dòng dưới ô ghi Codex đã hiểu thế nào khi ý còn mơ hồ, hoặc báo khi không thấy vật được nhắc tới. **↩ Câu gốc** đổi qua lại giữa câu đã gõ và bản viết rõ.
+- Thường mất 5–15 giây, đôi khi lâu hơn; bấm **Dừng** để bỏ. Mỗi lần dùng một ít hạn mức Codex, nên cần đăng nhập ChatGPT kể cả khi tạo ảnh bằng model khác.
+- Dùng được cho **Sửa vùng chọn**, **Generative fill**, **Tạo ảnh** và form **✎**. Không có ở **Đổi nhân vật**.
+- Phần gọi Codex và lời chỉ dẫn nằm ở `rewrite.mjs`.
+
 ## Chạy nhiều tác vụ ảnh
 
-Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn vùng khác hoặc tài liệu khác. Mỗi lần bấm là một dòng trong danh sách tác vụ; ảnh, mô tả, tham chiếu và cài đặt được giữ lại đúng như lúc bấm.
+Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn vùng khác hoặc tài liệu khác. Mỗi lần bấm là một ô nhỏ trong danh sách tác vụ; ảnh, mô tả, tham chiếu và cài đặt được giữ lại đúng như lúc bấm.
 
 - Codex chạy tối đa 3 ảnh cùng lúc, ChatGPT 2 ảnh, Nano Banana và Flow mỗi bên 1 ảnh; phần còn lại xếp hàng. Danh sách nhận tối đa 8 tác vụ chưa xong.
 - Ảnh xong được đặt lần lượt vào đúng tài liệu gốc, giữ nguyên tài liệu và layer bạn đang chọn. Photoshop đang bận (hộp thoại, Free Transform…) thì panel tự thử lại trong 10 phút.
@@ -137,7 +146,8 @@ Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn 
 - Đăng nhập, cập nhật, cài plugin và Codex · Photoshop chờ các tác vụ ảnh xong rồi mới chạy.
 - **✎** sửa và chạy lại: đổi mô tả, chọn một hoặc nhiều model và số biến thể, rồi chạy trên đúng vùng chọn, ảnh gốc và ảnh tham chiếu lúc đầu. Mỗi model là một tác vụ riêng, tên layer ghi model để so sánh; kết quả cũ được giữ nguyên. Ảnh gửi đi là ảnh lúc đầu, không có các chỉnh sửa sau đó.
 - Nút ✎ dùng được khi tác vụ còn trong danh sách (giữ 5 tác vụ xong gần nhất). Nhiều vùng rất lớn thì panel bỏ dữ liệu của tác vụ cũ nhất để tiết kiệm bộ nhớ và ẩn nút này.
-- Các nút khác trên mỗi dòng: **↻** chạy lại, **⋯** chi tiết, **✕** hủy hoặc bỏ khỏi danh sách. Di chuột lên nút để xem tên đầy đủ.
+- Các ô xếp theo hàng ngang. Viền và dấu ở góc cho biết trạng thái: xanh dương đang chạy, **…** đang chờ, **✓** xong, **!** nên xem lại, **✗** lỗi. Bấm một ô để xem nội dung và các nút của tác vụ đó, bấm lại để thu gọn; tác vụ lỗi tự hiện ra.
+- Các nút khác của tác vụ đang xem: **↻** chạy lại, **⋯** chi tiết, **✕** hủy hoặc bỏ khỏi danh sách. Di chuột lên nút để xem tên đầy đủ.
 - Đóng Photoshop sẽ mất các tác vụ chưa xong.
 
 Connector bản cũ chạy từng ảnh một.

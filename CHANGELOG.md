@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.12.0
+- Thêm nút ✨ Viết rõ ở ô mô tả và trong form ✎: Codex xem vùng chọn cùng ảnh tham chiếu rồi viết ý ngắn của bạn thành mô tả rõ ràng để bạn xem trước khi tạo ảnh. Có ↩ Câu gốc để quay lại, và ghi chú khi ý chưa rõ hoặc vật được nhắc không có trong ảnh.
+- Danh sách tác vụ gọn lại thành hàng ô nhỏ xếp ngang, chỉ tác vụ đang chọn mới hiện nội dung và nút. Tác vụ lỗi tự hiện ra.
+- Sửa lỗi trên Windows: bấm vào ô mô tả trống thì sửa luôn cả chữ gợi ý. Gợi ý giờ nằm ở dòng riêng dưới ô.
+
 ## 0.11.0
 - Danh sách tác vụ: nút ✎ để sửa mô tả, đổi model hoặc gửi cho nhiều model cùng lúc, trên đúng vùng chọn và ảnh tham chiếu lúc đầu. Kết quả cũ được giữ nguyên.
 - Mỗi dòng tác vụ ghi rõ model đang dùng.
