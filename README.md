@@ -109,7 +109,9 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
 
    Để điền theo cảnh xung quanh hoặc tạo thêm nội dung, chọn tác vụ nhanh **Generative fill** rồi bấm nút chạy. Có thể để trống mô tả để plugin điền theo ngữ cảnh. Bấm lại tác vụ nhanh để quay về **Sửa vùng chọn**.
 
-   Để mở rộng cảnh, tăng kích thước canvas, rồi chọn phần mới và một dải nhỏ sát mép ảnh để nối cảnh. Phần mới có thể là nền trắng, nền màu hoặc trong suốt. Để đổi nhân vật bằng ảnh profile, bấm **Đổi nhân vật…** và chọn profile đích: danh sách có sẵn các ảnh trong thư mục profile và tự gắn ảnh bạn chọn. Cũng có thể bấm **Chọn ảnh…** để lấy ảnh từ máy, hoặc **Từ layer đang chọn**.
+   Để mở rộng cảnh, tăng kích thước canvas, rồi chọn phần mới và một dải nhỏ sát mép ảnh để nối cảnh. Phần mới có thể là nền trắng, nền màu hoặc trong suốt.
+
+   Để **đổi nhân vật**, bấm **⇄ Nhân vật** rồi chọn ảnh trong bảng: gõ tên để tìm (không cần dấu), nhân vật vừa dùng đứng đầu, chọn xong bảng tự thu lại một dòng. Nút **＋** lấy ảnh từ máy, từ layer đang chọn, hoặc đổi thư mục nhân vật. Chọn **Mặt & tóc** để giữ trang phục gốc, **Cả đồ** để đổi cả trang phục. Ô mô tả là yêu cầu thêm (ví dụ "cho cười nhẹ"), có thể để trống. Vùng chọn có nhiều người thì bấm **＋ Thay ai?** và ghi rõ người cần thay.
 
    **Tùy chọn sửa vùng chọn** (mục ẩn trong panel):
    - **Khớp màu nền**: GPT Image vẽ lại cả vùng cắt nên thường lệch màu. Panel đo độ lệch ở phần nền *ngoài* vùng chọn (phần model lẽ ra phải giữ nguyên), dựng tone curve 3 vùng shadow/mid/highlight cho từng kênh cộng một trường bù ánh sáng mượt, rồi áp lên **toàn bộ** kết quả, kể cả bên trong vùng chọn.
@@ -133,6 +135,8 @@ Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn 
 - Tài liệu gốc đã đóng hoặc đổi kích thước: ảnh được giữ trong danh sách, bấm **↓** (ghép lại) hoặc **↗** (mở ảnh riêng) mà không tốn thêm lượt.
 - Hai vùng chồng nhau vẫn chạy được, nhưng ảnh sau không thấy kết quả của ảnh trước.
 - Đăng nhập, cập nhật, cài plugin và Codex · Photoshop chờ các tác vụ ảnh xong rồi mới chạy.
+- **✎** sửa và chạy lại: đổi mô tả, chọn một hoặc nhiều model và số biến thể, rồi chạy trên đúng vùng chọn, ảnh gốc và ảnh tham chiếu lúc đầu. Mỗi model là một tác vụ riêng, tên layer ghi model để so sánh; kết quả cũ được giữ nguyên. Ảnh gửi đi là ảnh lúc đầu, không có các chỉnh sửa sau đó.
+- Nút ✎ dùng được khi tác vụ còn trong danh sách (giữ 5 tác vụ xong gần nhất). Nhiều vùng rất lớn thì panel bỏ dữ liệu của tác vụ cũ nhất để tiết kiệm bộ nhớ và ẩn nút này.
 - Các nút khác trên mỗi dòng: **↻** chạy lại, **⋯** chi tiết, **✕** hủy hoặc bỏ khỏi danh sách. Di chuột lên nút để xem tên đầy đủ.
 - Đóng Photoshop sẽ mất các tác vụ chưa xong.
 
@@ -169,11 +173,13 @@ cần chỉnh; các ảnh tham chiếu chỉ hướng dẫn kết quả. Ảnh c
 Codex khi chạy tác vụ; gỡ khỏi panel không xóa tệp gốc.
 
 Để dùng **profile nhân vật**, đặt ảnh PNG/JPG theo tên nhân vật (ví dụ
-`Tu sĩ An.png`), rồi chọn **+ Tham chiếu → Chọn thư mục profile…**.
+`Tu sĩ An.png`), rồi chọn thư mục trong **Cài đặt → Chọn thư mục profile…** hoặc
+**⇄ Nhân vật → ＋ → Thư mục…**.
 Gõ `@Tu` trong ô mô tả và chọn đúng ảnh trong danh sách gợi ý. Profile
 được thêm vào danh sách tham chiếu với vai trò **Sản phẩm / Nhân vật**
 và dùng chung giới hạn 4 ảnh; gỡ thẻ nếu không muốn gửi profile. Panel
-nhớ thư mục cho lần mở sau; chọn lại thư mục để cập nhật danh sách.
+nhớ thư mục cho lần mở sau. Ảnh mới thêm vào thư mục tự hiện khi mở bảng
+chọn nhân vật.
 Ảnh sửa được gửi đến Codex dưới dạng crop có ngữ cảnh. **Bản đồ vùng chọn**
 (mặc định bật) gửi thêm ảnh đen trắng cùng khung để model nhận ra vùng chỉnh,
 kể cả vùng rời nhau. Đây là chỉ dẫn vị trí, không phải mask ghép:

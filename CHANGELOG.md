@@ -1,5 +1,15 @@
 # Thay đổi
 
+## 0.11.0
+- Danh sách tác vụ: nút ✎ để sửa mô tả, đổi model hoặc gửi cho nhiều model cùng lúc, trên đúng vùng chọn và ảnh tham chiếu lúc đầu. Kết quả cũ được giữ nguyên.
+- Mỗi dòng tác vụ ghi rõ model đang dùng.
+- Đổi nhân vật: bảng chọn có ảnh, tìm theo tên không cần dấu, nhân vật vừa dùng đứng đầu; chọn xong thu lại một dòng. Ảnh mới trong thư mục tự hiện.
+- Đổi nhân vật: ô mô tả giờ là yêu cầu thêm (ví dụ "cho cười nhẹ"); người cần thay ghi ở "＋ Thay ai?".
+- Đổi nhân vật: viết lại chỉ dẫn cho model để chỉ lấy nhận dạng từ profile, còn ánh sáng, góc mặt, biểu cảm và nét vẽ theo ảnh gốc.
+- Sửa vùng chọn sát góc, sát mép: căn cả vị trí lẫn zoom chính xác hơn, nên kết quả không còn lệch ở góc khi model trả ảnh bị zoom nhẹ. Nền phẳng hoặc bị vẽ lại không còn làm ảnh bị dời nhầm.
+- Mép canvas không còn bị lem màu hay kéo vệt; chỗ model dời khung làm thiếu ảnh được hòa dần vào ảnh gốc thay vì cắt thẳng.
+- Vùng chọn có feather rộng không còn bị khung cắt ngang; vùng chọn rất lớn luôn chừa một dải nền quanh mép (trừ phía sát mép canvas).
+
 ## 0.10.0
 - Thêm ChatGPT web (thử nghiệm): tạo ảnh bằng chế độ chat trên trang ChatGPT, trong cùng cửa sổ Chrome riêng với Google Flow. Chạy tối đa 2 ảnh cùng lúc, chọn được mức trả lời (Instant hoặc các mức suy nghĩ lâu hơn). Thiết lập trong Cài đặt → ChatGPT web.
 - Lưu ý: điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động; tài khoản có thể bị hạn chế. Chưa thử ChatGPT web trên Windows.

@@ -39,6 +39,26 @@
     #profile-suggestions { max-height: 132px; overflow-y: auto; margin-bottom: 5px; }
     .profile-option { display: flex; align-items: center; width: 100%; margin-top: 3px; }
     .profile-thumbnail { width: 32px; height: 32px; object-fit: contain; margin-right: 6px; }
+    #swap-picker[hidden], #swap-sources[hidden], #swap-note[hidden], #swap-preview[hidden], #swap-who[hidden], #swap-who-toggle[hidden] { display: none; }
+    #character-swap { margin-bottom: 6px; }
+    #swap-current, #swap-search-row { display: flex; flex-direction: row; align-items: center; }
+    #swap-target { display: flex; flex: 1; flex-direction: row; align-items: center; min-width: 0; height: 30px; margin-right: 6px; padding: 0 6px 0 3px; border: 1px solid #494b54; border-radius: 6px; background: #2a2b30; cursor: pointer; }
+    #swap-target:hover { border-color: #7199ed; }
+    #swap-preview { flex-shrink: 0; width: 24px; height: 24px; object-fit: cover; object-position: center top; border-radius: 4px; }
+    #swap-target-name { flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+    #swap-arrow { flex-shrink: 0; font-size: 10px; color: #a9adb8; }
+    #swap-scope { flex-shrink: 0; flex-wrap: nowrap; }
+    #swap-picker { margin-top: 6px; }
+    #swap-search { flex: 1; min-width: 0; width: auto; margin-right: 4px; }
+    #swap-grid { display: flex; flex-flow: row wrap; max-height: 102px; margin-top: 4px; overflow-y: auto; }
+    .swap-tile { width: 46px; margin: 0 4px 4px 0; border: 1px solid #494b54; border-radius: 5px; background: #3b3c43; cursor: pointer; overflow: hidden; }
+    .swap-tile:hover { border-color: #7199ed; }
+    .swap-tile.is-selected { border-color: #4b9cf5; }
+    .swap-tile img { display: block; width: 44px; height: 44px; object-fit: cover; object-position: center top; }
+    .swap-tile.named { width: 80px; }
+    .swap-tile.named img { width: 78px; height: 64px; }
+    .swap-tile-name { display: block; padding: 1px 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; }
+    #swap-who { box-sizing: border-box; margin-bottom: 5px; }
     #preview-send[hidden], #send-preview[hidden] { display: none; }
     #send-preview { margin: 8px 0; padding: 8px; border: 1px solid #494b54; border-radius: 6px; }
     #send-preview-images { display: flex; flex-wrap: wrap; }
@@ -73,6 +93,9 @@
     .task-bar { height: 3px; margin-top: 5px; border-radius: 2px; background: #41434a; }
     .task-bar-fill { width: 0; height: 3px; border-radius: 2px; background: #4b9cf5; }
     .task-actions { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 3px; }
+    .task-rerun { margin-top: 6px; padding-top: 6px; border-top: 1px solid #41434a; }
+    .task-rerun .rerun-prompt { box-sizing: border-box; width: 100%; height: 56px; }
+    .task-rerun .seg { margin-top: 3px; padding: 3px 7px; }
     .task-details { margin: 4px 0 0; font-size: 11px; color: #a9adb8; white-space: pre-wrap; }
     #job-title { flex: 1; min-width: 0; font-weight: 600; }
     #elapsed, #cancel { flex-shrink: 0; margin-left: 6px; white-space: nowrap; }
@@ -451,23 +474,33 @@
       <sp-action-button id="swap-action" class="chip" aria-pressed="false" aria-expanded="false" aria-controls="character-swap" title="Đổi nhân vật trong vùng chọn">⇄ Nhân vật</sp-action-button>
     </div>
     <div id="character-swap" hidden>
-      <sp-dropdown id="swap-mode" aria-label="Phạm vi đổi nhân vật">
-        <sp-menu slot="options">
-          <sp-menu-item selected>Chỉ đổi nhận diện</sp-menu-item>
-          <sp-menu-item>Đổi theo profile, gồm trang phục</sp-menu-item>
-        </sp-menu>
-      </sp-dropdown>
-      <sp-dropdown id="swap-profile" aria-label="Profile đích" placeholder="Chọn profile đích">
-        <sp-menu id="swap-profile-menu" slot="options"></sp-menu>
-      </sp-dropdown>
-      <div class="chip-row">
-        <img id="swap-preview" class="profile-thumbnail" alt="Ảnh profile đích" hidden>
-        <sp-action-button id="swap-add-file" class="chip" title="Chọn ảnh nhân vật PNG hoặc JPG từ máy">＋ Ảnh</sp-action-button>
-        <sp-action-button id="swap-add-layer" class="chip" title="Dùng layer đang chọn trong Photoshop làm ảnh nhân vật">＋ Layer</sp-action-button>
+      <div id="swap-current">
+        <div id="swap-target" role="button" tabindex="0" aria-expanded="false" aria-controls="swap-picker" title="Chọn nhân vật thay vào">
+          <img id="swap-preview" alt="" hidden>
+          <span id="swap-target-name">Chọn nhân vật</span>
+          <span id="swap-arrow" aria-hidden="true">▾</span>
+        </div>
+        <div id="swap-scope" class="seg-group compact" role="radiogroup" aria-label="Phạm vi đổi nhân vật"></div>
       </div>
-      <p id="swap-hint" class="hint"></p>
+      <div id="swap-picker" hidden>
+        <div id="swap-search-row">
+          <input id="swap-search" type="text" placeholder="Tìm nhân vật…" aria-label="Tìm nhân vật">
+          <sp-action-button id="swap-more" class="chip" aria-expanded="false" title="Lấy ảnh từ máy, từ layer, hoặc đổi thư mục nhân vật">＋</sp-action-button>
+        </div>
+        <div id="swap-sources" class="chip-row" hidden>
+          <sp-action-button id="swap-add-file" class="chip" title="Chọn ảnh nhân vật PNG hoặc JPG từ máy">Ảnh từ máy</sp-action-button>
+          <sp-action-button id="swap-add-layer" class="chip" title="Dùng layer đang chọn trong Photoshop làm ảnh nhân vật">Layer</sp-action-button>
+          <sp-action-button id="swap-folder" class="chip" title="Chọn thư mục chứa ảnh các nhân vật">Thư mục…</sp-action-button>
+        </div>
+        <div id="swap-grid" role="listbox" aria-label="Nhân vật"></div>
+        <p id="swap-note" class="hint" hidden></p>
+      </div>
     </div>
-    <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
+    <div class="row">
+      <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
+      <sp-action-button id="swap-who-toggle" class="chip" aria-expanded="false" aria-controls="swap-who" title="Khi vùng chọn có nhiều người: ghi rõ người cần thay" hidden>＋ Thay ai?</sp-action-button>
+    </div>
+    <input id="swap-who" type="text" maxlength="200" placeholder="Thay ai? Ví dụ: người ngồi bên trái" aria-label="Người cần thay trong ảnh" hidden>
     <textarea id="prompt" maxlength="2400" placeholder="Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt"></textarea>
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
     <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>

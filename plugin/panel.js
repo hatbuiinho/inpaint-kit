@@ -42,6 +42,7 @@ const aspectRatios = [null, [1, 1], [2, 3], [3, 2]];
 const referenceLimit = 4;
 const cropContextLimit = 4096;
 const modelInputSide = 1024;
+const paddingRim = 6; // model pixels between the picture and its padding bars
 
 function errorMessage(error) {
   if (typeof error?.message === 'string' && error.message.trim()) return error.message;
@@ -205,10 +206,13 @@ async function encodeSquareCrop(imageData) {
         bytes[offset + 1] = fill[1];
         bytes[offset + 2] = fill[2];
       }
-      for (let row = 0; row < height; row++) {
-        let from = row * width * components;
-        let to = ((top + row) * side + left) * 3;
-        for (let x = 0; x < width; x++, from += components, to += 3) {
+      // Carry the edge pixels a little way into the bars: otherwise enlarging the result
+      // smears the bar color over the canvas edge.
+      for (let y = Math.max(0, top - paddingRim); y < Math.min(side, top + height + paddingRim); y++) {
+        const row = Math.max(0, Math.min(height - 1, y - top)) * width;
+        for (let x = Math.max(0, left - paddingRim); x < Math.min(side, left + width + paddingRim); x++) {
+          const from = (row + Math.max(0, Math.min(width - 1, x - left))) * components;
+          const to = (y * side + x) * 3;
           bytes[to] = source[from];
           bytes[to + 1] = source[from + 1];
           bytes[to + 2] = source[from + 2];
@@ -436,16 +440,23 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     if (!selected) throw new Error('Tạo vùng chọn trước khi sửa.');
     const warning = selectionWarning(doc, selected);
     if (warning) throw new Error(warning);
+    const mask = await readSelectionMask(doc);
+    // Photoshop's bounds can leave out the soft part of a feathered selection; a crop
+    // that cut through it would end the edit in a straight line.
+    const soft = maskExtent(mask) ?? selected;
     const grow = Math.max(0, maskAmount);
     const bounds = {
-      left: Math.max(0, selected.left - grow), top: Math.max(0, selected.top - grow),
-      right: Math.min(doc.width, selected.right + grow), bottom: Math.min(doc.height, selected.bottom + grow),
+      left: Math.max(0, Math.min(selected.left, soft.left) - grow), top: Math.max(0, Math.min(selected.top, soft.top) - grow),
+      right: Math.min(doc.width, Math.max(selected.right, soft.right) + grow),
+      bottom: Math.min(doc.height, Math.max(selected.bottom, soft.bottom) + grow),
     };
     const { width, height } = selectionSize(bounds);
     const extent = Math.ceil(Math.max(width, height));
     // Limit extra context, not the selection itself. Keep this geometry in
     // document pixels so the generated edit can be aligned to the original mask.
-    const contextSide = Math.min(extent + Math.max(32, Math.ceil(extent * context)), cropContextLimit);
+    // Even a huge selection keeps a rim of surroundings to line the result up with.
+    const contextSide = Math.max(extent + Math.max(32, Math.ceil(extent * 0.04)),
+      Math.min(extent + Math.max(32, Math.ceil(extent * context)), cropContextLimit));
     // A crop larger than the canvas needs padding bars, which the model tends to
     // fill by re-framing the image. Give up some context to stay square instead,
     // as long as at least the narrowest context setting (20%) is left.
@@ -457,16 +468,7 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     const [left, right] = cropAxis(bounds.left, bounds.right, cropWidth, doc.width);
     const [top, bottom] = cropAxis(bounds.top, bounds.bottom, cropHeight, doc.height);
     const crop = { left, top, right, bottom };
-    const mask = await imaging.getSelection({ documentID: doc.id });
-    let coverage;
-    try {
-      coverage = maskForCrop({
-        crop, mask: new Uint8Array(await mask.imageData.getData()),
-        maskWidth: mask.imageData.width, maskHeight: mask.imageData.height, maskBounds: mask.sourceBounds,
-      });
-    } finally {
-      mask.imageData.dispose();
-    }
+    const coverage = maskForCrop({ crop, ...mask });
     morphMask(coverage, cropWidth, cropHeight, maskAmount);
     let covered = false;
     for (let index = 0; index < coverage.length && !covered; index++) covered = coverage[index] !== 0;
@@ -493,6 +495,36 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     if (keepSelection) await saveSelectionChannel(doc);
     return selection;
   }, { commandName: 'InpaintKit: Đọc vùng chọn' });
+}
+
+async function readSelectionMask(doc) {
+  const { imageData, sourceBounds } = await imaging.getSelection({ documentID: doc.id });
+  try {
+    const { width, height } = imageData;
+    return { mask: new Uint8Array(await imageData.getData()), maskWidth: width, maskHeight: height, maskBounds: sourceBounds };
+  } finally {
+    imageData.dispose();
+  }
+}
+
+// Where the selection is strong enough to see, in document pixels.
+function maskExtent({ mask, maskWidth, maskHeight, maskBounds }) {
+  let left = maskWidth, top = -1, right = 0, bottom = 0;
+  for (let y = 0; y < maskHeight; y++) {
+    const row = y * maskWidth;
+    let first = 0;
+    while (first < maskWidth && mask[row + first] < 8) first++;
+    if (first === maskWidth) continue;
+    let last = maskWidth - 1;
+    while (mask[row + last] < 8) last--;
+    if (first < left) left = first;
+    if (last >= right) right = last + 1;
+    if (top < 0) top = y;
+    bottom = y + 1;
+  }
+  return top < 0 ? null : {
+    left: maskBounds.left + left, top: maskBounds.top + top, right: maskBounds.left + right, bottom: maskBounds.top + bottom,
+  };
 }
 
 function maskForCrop({ crop, mask, maskBounds, maskWidth, maskHeight }) {
@@ -779,8 +811,8 @@ async function run(action) {
     'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
-    'cmyk-profile', 'cmyk-intent', 'swap-mode', 'swap-profile', 'swap-add-file', 'swap-add-layer', 'swap-action', 'fill-action'].map(byId)
-    .concat(variantButtons, providerButtons);
+    'cmyk-profile', 'cmyk-intent', 'swap-search', 'swap-more', 'swap-add-file', 'swap-add-layer', 'swap-folder', 'swap-who', 'swap-who-toggle', 'swap-action', 'fill-action'].map(byId)
+    .concat(variantButtons, providerButtons, swapScopeButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
   syncReferenceControls();
@@ -917,23 +949,29 @@ function characterBindings(targetIndex) {
 }
 
 // Everything an edit sends to the model; the preview shows the result of this same function.
-async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, context, maskAmount, keepSelection }) {
+async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, swapWho, context, maskAmount, keepSelection }) {
   const softenEdges = byId('edge-blend').checked;
-  const shadow = !swapTarget && Boolean(instruction) && byId('cast-shadow').checked;
+  const castShadow = !swapTarget && byId('cast-shadow').checked;
   let selection;
   try {
     selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection });
   } catch (error) {
     throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
   }
-  const request = swapTarget
-    ? characterSwapPrompt(instruction, swapName(swapTarget), targetIndex + 1, swapMode)
-    : selectionEditPrompt(instruction, fill);
   const canvasContext = selection.transparency
     ? (fill ? transparentCanvasPrompt + ' Lấp phần trống nằm trong vùng chỉnh sửa và nối liền với ảnh gốc. ' : transparentCanvasPrompt + ' ')
     : '';
-  const prompt = stylePresets.compose(request, swapTarget || !instruction ? '' : selectedPreset) +
-    (instruction || swapTarget ? characterBindings(targetIndex) : '');
+  // Kept with the task, so the same area can be run again with other words.
+  const preset = selectedPreset;
+  const bindings = characterBindings(targetIndex);
+  const { square, x, y } = selection;
+  const promptFor = text => {
+    const request = swapTarget
+      ? characterSwapPrompt({ who: swapWho, wish: text, character: swapName(swapTarget), number: targetIndex + 1, mode: swapMode })
+      : selectionEditPrompt(text, fill);
+    return editPrompt({ square: { padded: square.padded }, x, y }, canvasContext +
+      stylePresets.compose(request, swapTarget || !text ? '' : preset) + (text || swapTarget ? bindings : ''), castShadow && Boolean(text));
+  };
   const opaque = !selection.transparency;
   selection.blend = {
     colorMatch: opaque && byId('color-match').checked,
@@ -945,11 +983,11 @@ async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, sw
   const payload = {
     source: selection.square.source,
     selectionGuide: selection.guide,
-    prompt: editPrompt(selection, canvasContext + prompt, shadow),
+    prompt: promptFor(instruction),
     // The swap prompt defines exactly which traits to take from the target profile.
     ...(swapTarget ? { referenceRoles: references.map((ref, index) => index === targetIndex ? '' : ref.role ?? '') } : {}),
   };
-  return { selection, payload };
+  return { selection, payload, promptFor };
 }
 
 // ---- "Xem ảnh sẽ gửi": the exact pictures of the next edit, without spending a run ----
@@ -964,7 +1002,7 @@ async function showSendPreview() {
   const targetIndex = activeSelectionAction === 'swap' ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
   const { selection, payload } = await buildEditRequest({
     instruction, targetIndex, fill: activeSelectionAction === 'fill', swapTarget: references[targetIndex],
-    swapMode: byId('swap-mode').selectedIndex === 1 ? 1 : 0,
+    swapMode: swapScope, swapWho: swapWhoText(),
     context: Number(byId('context-amount').value) / 100, maskAmount: Number(byId('mask-amount').value),
     keepSelection: false,
   });
@@ -1003,11 +1041,36 @@ async function snapshotReferences() {
 // Very large crops are read again at import instead of filling the memory.
 const originalsLimit = 400 * 1024 * 1024;
 
+function heldBytes() {
+  const buffers = new Set(); // runs of the same area share these
+  for (const { selection } of tasks) {
+    for (const buffer of [selection?.original?.data, selection?.coverage, selection?.transparency]) if (buffer) buffers.add(buffer);
+  }
+  return [...buffers].reduce((sum, buffer) => sum + buffer.length, 0);
+}
+
+// Finished tasks keep their request so it can be run again, until a new one needs the room: oldest first.
+function makeRoom(needed) {
+  const finished = tasks.filter(task => task.settled && task.selection && !task.editor && task.units.every(unit => unit.state !== 'failed'));
+  for (const task of finished.reverse()) {
+    if (heldBytes() + needed <= originalsLimit) return;
+    forgetRequest(task);
+  }
+}
+
+function forgetRequest(task) {
+  task.payload = undefined;
+  task.request = undefined;
+  task.promptFor = undefined;
+  task.selection = undefined;
+}
+
 async function keepOriginal(selection) {
   const { crop, blend } = selection;
+  const size = (crop.right - crop.left) * (crop.bottom - crop.top) * 4;
+  makeRoom(size);
   if (!blend.align && !blend.colorMatch && !blend.grain) return;
-  const held = tasks.reduce((sum, task) => sum + (task.selection?.original?.data.length ?? 0), 0);
-  if (held + (crop.right - crop.left) * (crop.bottom - crop.top) * 4 > originalsLimit) return;
+  if (heldBytes() + size > originalsLimit) return;
   selection.original = await core.executeAsModal(() => readOriginalCrop(selection), { commandName: 'InpaintKit: Đọc ảnh gốc' });
 }
 
@@ -1018,12 +1081,16 @@ async function createImage(edit) {
   const swap = selectionAction === 'swap';
   const fill = selectionAction === 'fill';
   const targetIndex = swap ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
-  if (swap && targetIndex < 0) throw new Error('Chọn profile đích, hoặc bấm “＋ Ảnh” để lấy ảnh nhân vật từ máy.');
+  if (swap && targetIndex < 0) {
+    openSwapPicker(true);
+    throw new Error('Chọn nhân vật thay vào, hoặc bấm ＋ để lấy ảnh từ máy hay từ layer.');
+  }
   if (!swap && !fill && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
   if (tasks.filter(taskActive).length >= taskLimit) {
     throw new Error('Danh sách đã có ' + taskLimit + ' tác vụ chưa xong. Chờ bớt hoặc hủy một tác vụ.');
   }
-  const swapMode = byId('swap-mode').selectedIndex === 1 ? 1 : 0;
+  const swapMode = swapScope;
+  const swapWho = swapWhoText();
   const swapTarget = references[targetIndex];
   if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
   const session = await findSession();
@@ -1035,7 +1102,7 @@ async function createImage(edit) {
   const task = {
     edit, title: edit ? selectionActionLabels[selectionAction] : 'Tạo ảnh mới', instruction, fill,
     provider: currentProvider(), providerLabel: providerName(),
-    swap: swapTarget ? { key: swapTarget.key, name: swapName(swapTarget), mode: swapMode } : undefined,
+    swap: swapTarget ? { key: swapTarget.key, name: swapName(swapTarget), mode: swapMode, who: swapWho } : undefined,
     timing: { capture: 0, model: 0, import: 0 },
   };
   let payload;
@@ -1045,9 +1112,10 @@ async function createImage(edit) {
     // Let the panel render before Photoshop takes modal control to read pixels.
     await new Promise(resolve => setTimeout(resolve, 32));
     const captureStart = Date.now();
-    const request = await buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, context, maskAmount });
+    const request = await buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, swapWho, context, maskAmount });
     task.timing.capture = Date.now() - captureStart;
     task.selection = request.selection;
+    task.promptFor = request.promptFor;
     await keepOriginal(task.selection);
     task.preview = 'data:image/jpeg;base64,' + request.payload.source;
     task.documentName = Array.from(app.documents).find(doc => doc.id === request.selection.id)?.name ?? '';
@@ -1072,8 +1140,11 @@ async function createImage(edit) {
       exactRatio: !useCanvas, targetId: placeIntoDocument ? document.id : null,
     };
     task.documentName = placeIntoDocument ? document.name : '';
+    const preset = selectedPreset;
+    const bindings = characterBindings(targetIndex);
+    task.promptFor = text => stylePresets.compose(text, preset) + bindings;
     payload = {
-      prompt: stylePresets.compose(instruction, selectedPreset) + characterBindings(targetIndex),
+      prompt: task.promptFor(instruction),
       aspectRatio: task.generation.ratio ?? undefined,
     };
   }
@@ -1082,11 +1153,12 @@ async function createImage(edit) {
   if ((payload.selectionGuide || payload.aspectRatio || roles.some(Boolean)) && !imageGuidance) {
     throw new Error('Dừng rồi mở lại Connector để dùng bản đồ vùng chọn, vai trò ref hoặc tỉ lệ ảnh.');
   }
-  task.payload = {
-    type: 'image', ...payload, ...providerSettings(), ...(roles.some(Boolean) ? { referenceRoles: roles } : {}),
+  task.request = {
+    type: 'image', ...payload, ...(roles.some(Boolean) ? { referenceRoles: roles } : {}),
     ...(attachments.length ? { references: attachments.map(file => file.name),
       files: Object.fromEntries(attachments.map(file => [file.name, file.bytes])) } : {}),
   };
+  task.payload = { ...task.request, ...providerSettings() };
   addTask(task, edit ? variantChoice : 1);
   return 'Đã thêm vào danh sách tác vụ. Có thể chọn vùng khác và chạy tiếp.' + warning;
 }
@@ -1219,7 +1291,7 @@ function queueImport(task, unit, separately = false) {
     const number = task.units.indexOf(unit) + 1;
     const result = separately ? await importImage(unit.bytes, null, { ratio: null, targetId: null, onWait })
       : task.edit ? await importImage(unit.bytes, task.selection, {
-        layerName: 'InpaintKit · ' + (task.units.length > 1 ? 'Biến thể ' + number : task.title), onWait,
+        layerName: 'InpaintKit · ' + (task.compared ? task.providerLabel + ' · ' : '') + (task.units.length > 1 ? 'Biến thể ' + number : task.title), onWait,
       }) : await importImage(unit.bytes, null, { ...task.generation, onWait });
     unit.result = typeof result === 'string' ? { message: result } : result;
     unit.placedAt = Date.now();
@@ -1253,12 +1325,8 @@ async function settleTask(task) {
   }
   const last = task.units.filter(unit => unit.error && unit.state === 'failed').pop();
   task.failure = last ? errorAction(last.error) : undefined;
-  // A finished task only shows text; let go of its masks and pictures.
-  if (task.units.every(unit => unit.state !== 'failed')) {
-    task.payload = undefined;
-    task.selection = undefined;
-  }
-  const finished = tasks.filter(item => item.settled);
+  makeRoom(0);
+  const finished = tasks.filter(item => item.settled && !item.editor);
   for (const old of finished.slice(finishedTaskLimit)) removeTask(old);
   renderTasks();
 }
@@ -1272,6 +1340,83 @@ function retryTask(task) {
   task.startedAt = undefined;
   task.settled = false;
   pumpTasks();
+}
+
+// ---- Run a task again on the same area, with other words or other models ----
+function openRerun(task) {
+  const field = el('textarea', { class: 'rerun-prompt', maxlength: '2400', 'aria-label': 'Mô tả cho lượt chạy lại' });
+  field.value = task.instruction;
+  const choices = providerChoices();
+  const chosen = new Set([choices.some(choice => choice.id === task.provider) ? task.provider : currentProvider()]);
+  let count = task.edit ? task.units.length : 1;
+  const models = el('div', { class: 'seg-group', role: 'group', 'aria-label': 'Model chạy lại' });
+  const counts = el('div', { class: 'seg-group', role: 'radiogroup', 'aria-label': 'Số biến thể mỗi model' });
+  const actions = el('div', { class: 'task-actions' });
+  const paint = () => {
+    models.textContent = '';
+    for (const choice of choices) {
+      const on = chosen.has(choice.id);
+      const node = el('div', { class: 'seg' + (on ? ' is-selected' : ''), role: 'checkbox', tabindex: '0', 'aria-checked': String(on), title: choice.title }, choice.label);
+      const toggle = () => {
+        if (!on) chosen.add(choice.id);
+        else if (chosen.size > 1) chosen.delete(choice.id);
+        paint();
+      };
+      node.addEventListener('click', toggle);
+      node.addEventListener('keydown', event => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        toggle();
+      });
+      models.appendChild(node);
+    }
+    const total = chosen.size * count;
+    actions.textContent = '';
+    actions.appendChild(cardButton('Chạy ' + total + ' ảnh', () => run(() => rerunTask(task, (field.value ?? '').trim(), [...chosen], count)),
+      { secondary: true, title: total + ' lượt tạo ảnh trên đúng vùng và ảnh tham chiếu lúc đầu' }));
+    actions.appendChild(cardButton('Đóng', () => closeRerun(task)));
+  };
+  segmentedControl(counts, [1, 2, 3, 4].map(value => ({ id: value, label: '×' + value, title: value + ' ảnh mỗi model' })), count, value => {
+    count = value;
+    paint();
+  }, { check: false });
+  paint();
+  task.editor = el('div', { class: 'task-rerun' }, field, el('span', { class: 'task-stage' }, 'Model (chọn được nhiều)'), models,
+    ...(task.edit ? [el('span', { class: 'task-stage' }, 'Biến thể mỗi model'), counts] : []), actions);
+  task.view.body.appendChild(task.editor);
+  renderTasks();
+  field.focus?.();
+}
+
+function closeRerun(task) {
+  task.editor?.remove();
+  task.editor = undefined;
+  renderTasks();
+}
+
+// Every model gets a task of its own, so one that fails or waits does not hold up the others.
+function rerunTask(task, instruction, providers, count) {
+  if (!task.request) throw new Error('Tác vụ này không còn giữ ảnh gốc. Chọn lại vùng rồi chạy mới.');
+  if (!instruction && !task.swap && !task.fill) throw new Error(task.edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
+  const free = taskLimit - tasks.filter(taskActive).length;
+  if (providers.length > free) throw new Error('Danh sách chỉ còn chỗ cho ' + Math.max(0, free) + ' tác vụ. Chờ bớt hoặc chọn ít model hơn.');
+  // Before anything is spent: the result has to have somewhere to go.
+  const targetId = task.edit ? task.selection.id : task.generation.targetId;
+  const target = Array.from(app.documents).find(doc => doc.id === targetId);
+  if (targetId != null && (!target || (task.edit && (target.width !== task.selection.width || target.height !== task.selection.height)))) {
+    throw new Error('Tài liệu gốc đã đóng hoặc đổi kích thước. Chọn lại vùng rồi chạy mới.');
+  }
+  for (const provider of providers) {
+    const { edit, title, fill, swap, request, promptFor, selection, generation, preview, documentName, note } = task;
+    addTask({
+      edit, title, fill, swap, request, promptFor, selection, generation, preview, documentName, note, instruction,
+      provider, providerLabel: providerName(provider), compared: providers.length > 1,
+      timing: { ...task.timing },
+      payload: { ...request, prompt: promptFor(instruction), ...providerSettings(provider) },
+    }, edit ? count : 1);
+  }
+  closeRerun(task);
+  return 'Đã thêm ' + (providers.length > 1 ? providers.length + ' tác vụ' : 'tác vụ') + ' trên vùng cũ. Kết quả trước vẫn được giữ.';
 }
 
 function openTaskImages(task) {
@@ -1331,9 +1476,9 @@ function buildTaskCard(task) {
     actions: el('div', { class: 'task-actions' }), details: el('p', { class: 'task-details', hidden: true }),
   };
   view.bar = el('div', { class: 'task-bar', 'aria-hidden': 'true' }, view.fill);
+  view.body = el('div', { class: 'task-body' }, el('div', { class: 'task-head' }, view.title, view.time), view.stage, view.bar, view.actions, view.details);
   view.root = el('div', { class: 'task-card', role: 'listitem' },
-    task.preview ? el('img', { class: 'task-image', src: task.preview, alt: '' }) : null,
-    el('div', { class: 'task-body' }, el('div', { class: 'task-head' }, view.title, view.time), view.stage, view.bar, view.actions, view.details));
+    task.preview ? el('img', { class: 'task-image', src: task.preview, alt: '' }) : null, view.body);
   view.details.hidden = true;
   task.view = view;
   const list = byId('task-list');
@@ -1372,6 +1517,7 @@ function taskSummary(task) {
 function taskDetails(task) {
   const seconds = value => ((value ?? 0) / 1000).toFixed(1) + ' s';
   const lines = [];
+  if (task.swap) lines.push('Đổi thành: ' + task.swap.name + (task.swap.who ? ' · thay ' + task.swap.who : ''));
   if (task.instruction) lines.push('Mô tả: ' + task.instruction);
   task.units.forEach((unit, index) => {
     const name = task.units.length > 1 ? 'Biến thể ' + (index + 1) + ': ' : '';
@@ -1388,12 +1534,17 @@ function renderTaskActions(task) {
   const { view } = task;
   const failed = task.units.filter(unit => unit.state === 'failed');
   const cancellable = task.units.some(unit => unit.state === 'queued' || (unit.state === 'running' && !unit.cancelled));
-  const key = [task.settled, cancellable, failed.length, failed.some(unit => unit.bytes), view.details.hidden, task.failure?.action?.label].join();
+  const key = [task.settled, cancellable, failed.length, failed.some(unit => unit.bytes), view.details.hidden, task.failure?.action?.label,
+    Boolean(task.request), Boolean(task.editor)].join();
   if (view.key === key) return;
   view.key = key;
   view.actions.textContent = '';
   const add = (label, onClick, title) => view.actions.appendChild(cardButton(label, onClick, { title }));
+  const addRerun = () => {
+    if (task.request && !task.editor) add('✎', () => openRerun(task), 'Sửa và chạy lại · đổi mô tả hoặc model, giữ nguyên vùng chọn');
+  };
   if (!task.settled) {
+    addRerun();
     if (cancellable) add('✕', () => cancelTask(task), 'Hủy tác vụ');
     return;
   }
@@ -1404,6 +1555,7 @@ function renderTaskActions(task) {
       ready ? 'Ghép lại vào Photoshop · ảnh đã có sẵn, không tốn thêm lượt' : 'Chạy lại · gửi lại đúng ảnh và mô tả lúc đầu');
     if (ready) add('↗', () => openTaskImages(task), 'Mở ảnh riêng · mở ảnh đã nhận thành tài liệu mới');
   }
+  addRerun();
   add(view.details.hidden ? '⋯' : '▴', () => {
     view.details.textContent = taskDetails(task);
     view.details.hidden = !view.details.hidden;
@@ -1425,7 +1577,7 @@ function renderTasks() {
   byId('task-clear').hidden = !tasks.some(task => task.settled);
   for (const task of tasks) {
     const { view } = task;
-    setText(view.title, [task.title + (task.units.length > 1 ? ' ×' + task.units.length : ''), task.documentName].filter(Boolean).join(' · '));
+    setText(view.title, [task.title + (task.units.length > 1 ? ' ×' + task.units.length : ''), task.providerLabel, task.documentName].filter(Boolean).join(' · '));
     const time = task.settled ? task.duration : task.startedAt ? Date.now() - task.startedAt : null;
     setText(view.time, time == null ? '' : clock(time));
     setText(view.stage, taskSummary(task));
@@ -1465,7 +1617,7 @@ function historySelectionAction(item) {
 function rememberRun(prompt, edit, duration, swap, fill = false) {
   const entry = { prompt, edit, time: Date.now(), duration, swap, ...(fill ? { fill } : {}) };
   const items = loadHistory().filter(item =>
-    item.prompt !== prompt || item.edit !== edit || item.swap?.key !== swap?.key || item.swap?.mode !== swap?.mode ||
+    item.prompt !== prompt || item.edit !== edit || item.swap?.key !== swap?.key || item.swap?.mode !== swap?.mode || (item.swap?.who ?? '') !== (swap?.who ?? '') ||
     historySelectionAction(item) !== historySelectionAction(entry));
   items.unshift(entry);
   localStorage.setItem(historyKey, JSON.stringify(items.slice(0, historyLimit)));
@@ -1486,7 +1638,7 @@ function renderHistory() {
     const action = historySelectionAction(item);
     const actionLabel = item.swap ? 'Đổi thành ' + item.swap.name : item.expand ? 'Mở rộng cảnh'
       : action === 'fill' ? selectionActionLabels.fill : '';
-    const label = [actionLabel, item.prompt].filter(Boolean).join(' · ') || 'Điền theo cảnh';
+    const label = [actionLabel, item.swap?.who, item.prompt].filter(Boolean).join(' · ') || 'Điền theo cảnh';
     const short = label.length > 42 ? label.slice(0, 42) + '…' : label;
     const took = Number.isFinite(item.duration) ? clock(item.duration) + ' · ' : '';
     button.textContent = '↻ ' + took + short;
@@ -1496,18 +1648,18 @@ function renderHistory() {
     button.disabled = busy;
     button.addEventListener('click', () => {
       if (busy) return;
-      if (item.swap) {
-        byId('swap-mode').selectedIndex = item.swap.mode;
-      }
       setSelectionAction(action);
       if (item.swap) {
+        setSwapScope(item.swap.mode);
+        // Before 0.11 the description itself named the person to replace.
+        showSwapWho(item.swap.who ?? item.prompt);
         try {
           selectSwapProfile(item.swap.key);
         } catch (error) {
           showStatus(error.message);
         }
       }
-      byId('prompt').value = item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
+      byId('prompt').value = item.swap && item.swap.who == null ? '' : item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
       byId('prompt').focus?.();
     });
     list.appendChild(button);
@@ -2413,24 +2565,28 @@ function currentProvider() {
   return useChatWeb() ? 'chatgpt' : useFlow() ? 'flow' : useAntigravity() ? 'antigravity' : 'codex';
 }
 
-function providerName() {
-  return { flow: 'Google Flow', antigravity: 'Nano Banana 3', chatgpt: 'ChatGPT' }[currentProvider()] ?? 'Codex';
+function providerName(provider = currentProvider()) {
+  return { flow: 'Google Flow', antigravity: 'Nano Banana 3', chatgpt: 'ChatGPT' }[provider] ?? 'Codex';
 }
 
-function providerSettings() {
-  return { flow: { provider: 'flow', size: flowSize === '2k' ? '2k' : '1k', thinking: flowSize === 'fast' ? 'low' : 'medium' }, antigravity: { provider: 'antigravity' }, chatgpt: { provider: 'chatgpt', level: chatLevel } }[currentProvider()] ??
+function providerSettings(provider = currentProvider()) {
+  return { flow: { provider: 'flow', size: flowSize === '2k' ? '2k' : '1k', thinking: flowSize === 'fast' ? 'low' : 'medium' }, antigravity: { provider: 'antigravity' }, chatgpt: { provider: 'chatgpt', level: chatLevel } }[provider] ??
     { model: modelId || null, effort: effort || null };
+}
+
+// Short labels; the full name and what it uses are in the tooltip.
+function providerChoices() {
+  return [
+    ...(account?.chatWeb ? [{ id: 'chatgpt', label: 'ChatGPT', title: 'GPT Image · chat trên trang ChatGPT qua cửa sổ Chrome (thử nghiệm)' }] : []),
+    { id: 'codex', label: 'Codex', title: 'GPT Image · tài khoản ChatGPT qua Codex' },
+    ...(account?.antigravity ? [{ id: 'antigravity', label: 'NB3', title: 'Nano Banana 3 · tài khoản Google qua Antigravity CLI · ảnh khoảng 1K' }] : []),
+    ...(account?.flow ? [{ id: 'flow', label: 'Flow', title: 'Nano Banana 3 · Google Flow qua cửa sổ Chrome · 1K/2K · có thể có watermark (thử nghiệm)' }] : []),
+  ];
 }
 
 function renderProvider() {
   byId('provider-row').hidden = toolsMode || !account?.antigravity;
-  // Short labels; the full name and what it uses are in the tooltip.
-  providerButtons = segmentedControl(byId('provider-buttons'), [
-    ...(account?.chatWeb ? [{ id: 'chatgpt', label: 'ChatGPT', title: 'GPT Image · chat trên trang ChatGPT qua cửa sổ Chrome (thử nghiệm)' }] : []),
-    { id: 'codex', label: 'Codex', title: 'GPT Image · tài khoản ChatGPT qua Codex' },
-    { id: 'antigravity', label: 'NB3', title: 'Nano Banana 3 · tài khoản Google qua Antigravity CLI · ảnh khoảng 1K' },
-    ...(account?.flow ? [{ id: 'flow', label: 'Flow', title: 'Nano Banana 3 · Google Flow qua cửa sổ Chrome · 1K/2K · có thể có watermark (thử nghiệm)' }] : []),
-  ], currentProvider(), id => {
+  providerButtons = segmentedControl(byId('provider-buttons'), providerChoices(), currentProvider(), id => {
     imageProvider = id;
     localStorage.setItem('ttpq.image-provider', id);
     updateHeader();
@@ -3601,6 +3757,8 @@ function normalizeProfileName(name) {
   return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/đ/g, 'd');
 }
 
+let profileFolder;
+
 async function loadProfileFolder(folder) {
   characterProfiles = (await folder.getEntries())
     .filter(entry => entry.isFile && /\.(png|jpe?g)$/i.test(entry.name))
@@ -3615,8 +3773,8 @@ async function loadProfileFolder(folder) {
     profile.mention = counts.get(profile.name.toLowerCase()) > 1 ? profile.file.name : profile.name;
     profile.search = normalizeProfileName(profile.name);
   }
+  profileFolder = folder;
   renderSwapProfiles();
-  updateSwapHint();
   byId('profile-folder-status').textContent = folder.name + ' · ' + characterProfiles.length + ' profile';
 }
 
@@ -3750,13 +3908,15 @@ async function addPhotoshopReferences(fromLayers, fromSelection) {
   return images.length ? 'Đã thêm ' + images.length + ' ảnh tham chiếu.' : 'Ảnh này đã có trong danh sách tham chiếu.';
 }
 
-byId('choose-profile-folder').addEventListener('click', () => run(async () => {
+async function chooseProfileFolder() {
   const folder = await localFileSystem.getFolder();
   if (!folder) return '';
   await loadProfileFolder(folder);
   localStorage.setItem(profileFolderKey, await localFileSystem.createPersistentToken(folder));
-  return characterProfiles.length ? 'Gõ @ trong mô tả để chọn profile.' : 'Thư mục chưa có ảnh PNG hoặc JPG.';
-}));
+  return characterProfiles.length ? 'Đã có ' + characterProfiles.length + ' nhân vật.' : 'Thư mục chưa có ảnh PNG hoặc JPG.';
+}
+
+byId('choose-profile-folder').addEventListener('click', () => run(chooseProfileFolder));
 byId('prompt').addEventListener('input', () => {
   renderProfileSuggestions();
 });
@@ -3831,35 +3991,152 @@ function selectionEditPrompt(instruction, fill) {
   return instruction || 'Điền vùng chọn theo cảnh xung quanh. Nối liền đường nét, bề mặt, phối cảnh, ánh sáng và bóng đổ qua mép vùng chọn. Giữ bố cục và tránh thêm vật thể nổi bật.';
 }
 
-function characterSwapPrompt(description, character, referenceNumber, mode) {
-  const target = description ? 'Nhân vật cần thay trong ảnh gốc: ' + description + '.' : 'Thay nhân vật nằm trong vùng chọn.';
-  const reference = 'Profile đích: ' + JSON.stringify(character) + ' (Reference ' + referenceNumber + ').';
-  const identity = 'Lấy đường nét gương mặt, đường chân tóc, kiểu tóc và đặc điểm nhận diện nhìn thấy từ profile đích.';
-  const integration = 'Giữ các vật thể tiền cảnh đang che nhân vật ở đúng vị trí. Khớp phối cảnh, hướng sáng, màu ánh sáng, độ mềm của bóng, độ nét và chất liệu với ảnh gốc.';
-  const scope = mode === 1
-    ? 'Dùng thêm phụ kiện đặc trưng và thiết kế trang phục nhìn thấy trong profile. Điều chỉnh phom áo và nếp vải theo tư thế gốc. Giữ vị trí, kích thước trong khung hình, động tác, hướng cơ thể, biểu cảm, hướng nhìn và các điểm tiếp xúc với cảnh. Nối lại phần nền lộ ra khi đường bao thay đổi. Xóa viền tóc, áo hoặc phụ kiện cũ còn sót trong vùng chọn.'
-    : 'Giữ góc quay, độ nghiêng và kích thước đầu, biểu cảm, hướng nhìn, vị trí cổ và tỷ lệ đầu–thân của ảnh gốc. Giữ tư thế, trang phục và phụ kiện gốc. Nối tự nhiên ở mép tóc, đường hàm và phần cổ.';
-  return [target, reference, identity, scope, integration].join(' ');
+// The profile says who the person is; everything about how they look in this picture comes from the original.
+function characterSwapPrompt({ who, wish, character, number, mode }) {
+  return [
+    who ? 'Thay nhân vật này trong vùng chỉnh sửa: ' + who + '. Giữ nguyên những người khác.' : 'Thay nhân vật nằm trong vùng chỉnh sửa.',
+    'Nhân vật thay vào: ' + JSON.stringify(character) + ' (Reference ' + number + ').',
+    'Chỉ dùng ảnh profile này để biết nhân vật trông như thế nào, không cắt dán từ nó. Không lấy ánh sáng, bóng đổ, biểu cảm, góc mặt, tư thế, khung hình, phông nền hay độ nét của ảnh profile.',
+    'Vẽ lại nhân vật theo đúng góc nhìn của ảnh gốc, giữ nhận dạng của profile: hình dáng khuôn mặt, mắt, lông mày, mũi, miệng, tai, râu, độ tuổi, đường chân tóc, kiểu và màu tóc. Phần không thấy trong profile thì suy ra cho hợp với góc nhìn.',
+    mode === 1
+      ? 'Dùng cả trang phục và phụ kiện đặc trưng thấy trong profile, chỉnh phom áo và nếp vải theo tư thế gốc. Giữ từ ảnh gốc: vị trí và kích thước trong khung hình, động tác, hướng cơ thể, biểu cảm, hướng nhìn và các điểm tiếp xúc với cảnh. Nối lại phần nền lộ ra khi đường bao thay đổi.'
+      : 'Giữ từ ảnh gốc: góc quay, độ nghiêng và kích thước đầu, biểu cảm, hướng nhìn, vị trí cổ, tỷ lệ đầu–thân, tư thế, trang phục và phụ kiện. Nối tự nhiên ở mép tóc, đường hàm và cổ.',
+    'Vẽ bằng đúng phong cách của ảnh gốc (ảnh chụp, tranh hoặc truyện), gồm nét, cách lên màu, chất liệu và độ chi tiết, kể cả khi profile có phong cách khác.',
+    'Ánh sáng và bóng trên mặt, tóc theo nguồn sáng của cảnh gốc. Màu da liền với phần cổ, tay còn lại của nhân vật.',
+    'Giữ các vật thể tiền cảnh đang che nhân vật ở đúng vị trí. Để tóc và đường bao mới nằm gọn trong vùng chỉnh sửa. Xóa viền tóc, áo hoặc phụ kiện cũ còn sót.',
+    wish ? 'Yêu cầu thêm, được ưu tiên khi khác với các ý trên: ' + wish : '',
+  ].filter(Boolean).join(' ');
 }
-
-let swapChoices = [];
 
 function swapName(reference) {
   return reference.character || reference.name.replace(/\.[^.]+$/, '');
 }
 
-// Images already attached come first, then the rest of the profile folder.
+// ---- Character picker: one line when closed, a small grid of pictures when open ----
+const swapRecentKey = 'ttpq.swap-recent';
+const swapScopeKey = 'ttpq.swap-scope';
+const swapGridLimit = 30; // every tile decodes a whole picture
+let swapScope = localStorage.getItem(swapScopeKey) === '1' ? 1 : 0;
+let swapScopeButtons = [];
+let swapGridView = '';
+
+function recentSwaps() {
+  try {
+    const keys = JSON.parse(localStorage.getItem(swapRecentKey) ?? '[]');
+    return Array.isArray(keys) ? keys : [];
+  } catch {
+    return [];
+  }
+}
+
+function setSwapScope(scope) {
+  swapScope = scope === 1 ? 1 : 0;
+  swapScopeButtons = segmentedControl(byId('swap-scope'), [
+    { id: 0, label: 'Mặt & tóc', title: 'Giữ trang phục gốc. Khoanh trọn tóc, tai, hàm và chừa một phần cổ để ghép.' },
+    { id: 1, label: 'Cả đồ', title: 'Đổi cả trang phục theo profile. Khoanh hết nhân vật và chừa chỗ cho đường bao mới.' },
+  ], swapScope, choice => {
+    swapScope = choice;
+    localStorage.setItem(swapScopeKey, String(choice));
+  }, { check: false });
+}
+
+function swapWhoText() {
+  return activeSelectionAction === 'swap' ? (byId('swap-who').value ?? '').trim() : '';
+}
+
+// Closing the field also clears it, so nothing unseen is sent.
+function showSwapWho(text) {
+  const open = text != null && text !== '';
+  byId('swap-who').value = text ?? '';
+  setSwapWhoOpen(open);
+}
+
+function setSwapWhoOpen(open) {
+  const swap = activeSelectionAction === 'swap' && editMode && !toolsMode;
+  byId('swap-who').hidden = !swap || !open;
+  byId('swap-who-toggle').hidden = !swap;
+  byId('swap-who-toggle').setAttribute('aria-expanded', String(open));
+  byId('swap-who-toggle').textContent = open ? '✕ Thay ai?' : '＋ Thay ai?';
+}
+
+// Recently used first, then pictures already attached, then the rest of the folder.
+function swapChoices() {
+  const recent = recentSwaps();
+  const choices = new Map(references.map(ref => [ref.key, { id: ref.key, name: swapName(ref), src: ref.preview }]));
+  for (const profile of characterProfiles) {
+    const id = localFileSystem.getFsUrl(profile.file);
+    if (!choices.has(id)) choices.set(id, { id, name: profile.mention, src: id });
+  }
+  const rank = choice => { const at = recent.indexOf(choice.id); return at < 0 ? recent.length : at; };
+  return [...choices.values()].sort((a, b) => rank(a) - rank(b));
+}
+
+function pickSwapChoice(id) {
+  if (busy) return;
+  try {
+    selectSwapProfile(id);
+    showStatus('');
+  } catch (error) {
+    showStatus(error.message);
+  }
+}
+
 function renderSwapProfiles() {
-  const attached = references.map(ref => ({ id: ref.key, name: swapName(ref) }));
-  const known = new Set(attached.map(choice => choice.id));
-  const folder = characterProfiles.map(profile => ({ id: localFileSystem.getFsUrl(profile.file), name: profile.mention }))
-    .filter(choice => !known.has(choice.id));
   const target = references.find(ref => ref.key === swapProfileKey);
-  swapChoices = [{ id: '', name: 'Chọn profile đích' }, ...attached, ...folder];
-  renderMenu('swap-profile-menu', swapChoices, target ? swapProfileKey : '');
   const preview = byId('swap-preview');
   preview.hidden = !target?.preview;
-  if (target?.preview) preview.setAttribute('src', target.preview);
+  if (target?.preview && preview.getAttribute('src') !== target.preview) preview.setAttribute('src', target.preview);
+  setText(byId('swap-target-name'), target ? swapName(target) : 'Chọn nhân vật');
+  byId('swap-target').setAttribute('title', target ? swapName(target) + ' · bấm để đổi' : 'Chọn nhân vật thay vào');
+  if (byId('swap-picker').hidden) return;
+
+  const query = normalizeProfileName((byId('swap-search').value ?? '').trim());
+  const all = swapChoices();
+  const found = query ? all.filter(choice => normalizeProfileName(choice.name).includes(query)) : all;
+  const shown = found.slice(0, swapGridLimit);
+  const note = !all.length ? 'Chưa có nhân vật. Chọn thư mục ảnh, hoặc lấy một ảnh từ máy.'
+    : !found.length ? 'Không tìm thấy nhân vật này.'
+      : found.length > shown.length ? 'Đang hiện ' + shown.length + '/' + found.length + '. Gõ tên để tìm nhân vật khác.' : '';
+  setText(byId('swap-note'), note);
+  byId('swap-note').hidden = !note;
+  if (!all.length) showSwapSources(true);
+  // Pictures are slow to load again, so leave the grid alone when nothing changed.
+  const view = JSON.stringify([Boolean(query), target?.key, shown.map(choice => [choice.id, choice.name])]);
+  if (view === swapGridView) return;
+  swapGridView = view;
+  const grid = byId('swap-grid');
+  grid.textContent = '';
+  for (const choice of shown) {
+    const selected = choice.id === target?.key;
+    const tile = el('div', {
+      class: 'swap-tile' + (query ? ' named' : '') + (selected ? ' is-selected' : ''),
+      role: 'option', tabindex: '0', 'aria-selected': String(selected), 'aria-label': choice.name, title: choice.name,
+    }, el('img', { src: choice.src, alt: '' }), query ? el('span', { class: 'swap-tile-name' }, choice.name) : null);
+    tile.addEventListener('click', () => pickSwapChoice(choice.id));
+    tile.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      pickSwapChoice(choice.id);
+    });
+    grid.appendChild(tile);
+  }
+}
+
+function showSwapSources(open) {
+  byId('swap-sources').hidden = !open;
+  byId('swap-more').setAttribute('aria-expanded', String(open));
+}
+
+function openSwapPicker(open) {
+  byId('swap-picker').hidden = !open;
+  byId('swap-target').setAttribute('aria-expanded', String(open));
+  byId('swap-arrow').textContent = open ? '▴' : '▾';
+  if (!open) return;
+  byId('swap-search').value = '';
+  showSwapSources(false);
+  renderSwapProfiles();
+  // Pictures added to the folder since last time show up without choosing it again.
+  if (profileFolder) loadProfileFolder(profileFolder).catch(error => console.warn('[TTPQ AI Studio] Không đọc lại được thư mục profile:', error));
 }
 
 // Make an image the swap target. One attached only for this purpose replaces the
@@ -3874,6 +4151,10 @@ function useSwapProfile(key, attach) {
       if (added) added.swapOnly = true;
     }
     swapProfileKey = key;
+    if (key) {
+      localStorage.setItem(swapRecentKey, JSON.stringify([key, ...recentSwaps().filter(item => item !== key)].slice(0, 12)));
+      openSwapPicker(false);
+    }
   } catch (error) {
     references = before;
     throw error;
@@ -3912,7 +4193,7 @@ function selectSwapProfile(key) {
     return;
   }
   useSwapProfile('', () => {});
-  throw new Error('Không còn ảnh profile này. Hãy chọn lại profile đích.');
+  throw new Error('Không còn ảnh profile này. Hãy chọn lại nhân vật.');
 }
 
 async function pickSwapProfile() {
@@ -3920,7 +4201,7 @@ async function pickSwapProfile() {
   if (!file) return '';
   const name = file.name.replace(/\.[^.]+$/, '');
   useSwapProfile(localFileSystem.getFsUrl(file), () => addReferences([file], name));
-  return 'Đã chọn profile đích: ' + name;
+  return 'Đã chọn nhân vật: ' + name;
 }
 
 async function pickSwapLayer() {
@@ -3941,34 +4222,38 @@ async function pickSwapLayer() {
     renderReferences();
     throw error;
   }
-  return 'Đã chọn profile đích từ layer: ' + image.name.replace(/\.[^.]+$/, '');
+  return 'Đã chọn nhân vật từ layer: ' + image.name.replace(/\.[^.]+$/, '');
 }
 
-function updateSwapHint() {
-  const maskHint = byId('swap-mode').selectedIndex === 1
-    ? 'Chọn hết phần nhân vật cần thay và chừa chỗ cho đường bao mới.'
-    : 'Khoanh trọn tóc, tai, hàm và chừa một phần cổ để ghép.';
-  byId('swap-hint').textContent = (characterProfiles.length ? '' : 'Chọn thư mục profile trong Cài đặt để có sẵn danh sách. ') + maskHint;
-}
-
-byId('swap-profile').addEventListener('change', event => {
-  if (busy) return;
-  const key = swapChoices[event.target.selectedIndex]?.id ?? '';
-  if (key === swapProfileKey) return;
-  // The menu is rebuilt here, so let the dropdown finish its own change first.
-  setTimeout(() => {
-    if (busy) return;
-    try {
-      selectSwapProfile(key);
-    } catch (error) {
-      renderSwapProfiles();
-      showStatus(error.message);
-    }
-  }, 0);
+byId('swap-target').addEventListener('click', () => { if (!busy) openSwapPicker(byId('swap-picker').hidden); });
+byId('swap-target').addEventListener('keydown', event => {
+  if (busy || (event.key !== 'Enter' && event.key !== ' ')) return;
+  event.preventDefault();
+  openSwapPicker(byId('swap-picker').hidden);
 });
+byId('swap-search').addEventListener('input', renderSwapProfiles);
+byId('swap-search').addEventListener('keydown', event => {
+  if (event.key === 'Escape') openSwapPicker(false);
+  if (event.key !== 'Enter' || !(byId('swap-search').value ?? '').trim()) return;
+  event.preventDefault();
+  byId('swap-grid').firstChild?.click?.();
+});
+byId('swap-more').addEventListener('click', () => { if (!busy) showSwapSources(byId('swap-sources').hidden); });
 byId('swap-add-file').addEventListener('click', () => run(pickSwapProfile));
 byId('swap-add-layer').addEventListener('click', () => run(pickSwapLayer));
-byId('swap-mode').addEventListener('change', updateSwapHint);
+byId('swap-folder').addEventListener('click', () => run(async () => {
+  const before = profileFolder;
+  const message = await chooseProfileFolder();
+  if (profileFolder !== before && characterProfiles.length) showSwapSources(false);
+  return message;
+}));
+byId('swap-who-toggle').addEventListener('click', () => {
+  if (busy) return;
+  const open = byId('swap-who').hidden;
+  if (!open) byId('swap-who').value = '';
+  setSwapWhoOpen(open);
+  if (open) byId('swap-who').focus?.();
+});
 let variantChoice = 1;
 let variantButtons = [];
 let providerButtons = [];
@@ -3983,12 +4268,13 @@ function updatePromptComposer() {
   const swap = activeSelectionAction === 'swap';
   const fill = activeSelectionAction === 'fill';
   syncSwapReference(swap && editMode && !toolsMode);
+  setSwapWhoOpen(Boolean(swapWhoText()));
   byId('prompt-label').textContent = toolsMode ? 'Yêu cầu cho Codex · Photoshop'
-    : !editMode ? 'Mô tả ảnh' : swap ? 'Nhân vật cần thay (không bắt buộc)'
+    : !editMode ? 'Mô tả ảnh' : swap ? 'Yêu cầu thêm (không bắt buộc)'
       : fill ? 'Mô tả nội dung điền (không bắt buộc)' : 'Mô tả chỉnh sửa';
   byId('prompt').placeholder = toolsMode ? 'Ví dụ: Gom các layer InpaintKit vào group "Kết quả"'
     : !editMode ? 'Ví dụ: Một khung truyện trong sân chùa lúc bình minh'
-      : swap ? 'Ví dụ: Người ngồi bên trái, sau bàn'
+      : swap ? 'Ví dụ: cho cười nhẹ, giữ cặp kính'
         : fill ? 'Để trống để điền theo cảnh, hoặc mô tả nội dung cần tạo'
           : 'Ví dụ: Đổi màu chiếc cốc bên trái sang xanh cobalt';
 }
@@ -4003,11 +4289,8 @@ function setSelectionAction(action) {
     button.setAttribute('aria-pressed', String(action === choice));
     button.setAttribute('data-active', String(action === choice));
   }
-  if (swap) {
-    renderSwapProfiles();
-    updateSwapHint();
-  }
   updatePromptComposer();
+  if (swap) openSwapPicker(!references.some(ref => ref.key === swapProfileKey));
   updateSubmitLabel();
 }
 
@@ -4070,6 +4353,7 @@ function setupPromptGrip() {
   grip.addEventListener('dblclick', () => { apply(fallback); localStorage.setItem(key, String(fallback)); });
 }
 
+setSwapScope(swapScope);
 renderVariantButtons();
 renderProvider();
 setupPromptGrip();
