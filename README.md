@@ -126,6 +126,10 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
    Layer kết quả giữ toàn bộ vùng cắt đã chỉnh màu, chỉ mask che bớt, nên có thể vẽ mask rộng thêm mà không lộ mép. Mỗi lần sửa, vùng chọn được lưu vào channel `TTPQ · Vùng chọn gần nhất`; nút **↺ Vùng chọn cũ** nạp lại vùng chọn đó. Mục **Gần đây** lưu 8 mô tả gần nhất để dùng lại.
 6. Trong **Tạo ảnh**, chọn tỉ lệ **Tự động**, **Vuông**, **Dọc**, **Ngang** hoặc **Theo canvas đang mở**. Nếu ảnh trả về khác tỉ lệ đã chọn, panel cắt giữa ảnh, không kéo méo. Kết quả có thể mở thành tài liệu riêng hoặc đặt dưới dạng **Smart Object** nhúng vào tài liệu đang mở lúc bấm tạo. Nếu không đặt được, panel giữ ảnh đã tạo trong tài liệu riêng. Dùng **Save As** để lưu. **Hủy** dừng việc chờ ảnh và yêu cầu helper dừng tiến trình Codex; không bảo đảm hoàn lại hạn mức đã sử dụng.
 
+## Cài đặt được lưu ở đâu
+
+Panel lưu cài đặt trong kho riêng của Photoshop và giữ một bản sao ở `~/TTPQ AI Studio Connection/settings.json` (có cả Style Preset tự tạo và Prompt gần đây). Khi kho đó bị trống, ví dụ sau khi cài lại plugin hoặc lên phiên bản Photoshop mới, panel tự lấy lại từ bản sao. Muốn chuyển sang máy khác thì chép file này vào cùng thư mục trước khi mở panel lần đầu. File không chứa mật khẩu hay token đăng nhập. Phần đọc và ghi nằm ở `plugin/settings-file.js`.
+
 ## ✨ Tối ưu prompt
 
 Gõ ý muốn ngắn (ví dụ "cho áo đẹp hơn") rồi bấm **✨ Tối ưu prompt** cạnh ô mô tả. Codex xem vùng chọn và ảnh tham chiếu, viết lại thành tối đa ba dòng và đặt vào ô: **Làm** (sửa gì, ở đâu, thành thế nào), **Giữ** (chi tiết dễ bị sửa nhầm), **Tránh** (lỗi dễ gặp); chưa có ảnh nào được tạo. Xem, sửa nếu cần rồi bấm chạy với model bất kỳ.

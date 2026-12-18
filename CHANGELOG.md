@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.12.4
+- Cài đặt không còn mất khi cập nhật, cài lại plugin hoặc lên phiên bản Photoshop mới: panel giữ một bản sao trong `~/TTPQ AI Studio Connection/settings.json` và tự khôi phục khi kho của Photoshop bị trống. Gồm model, mức, tùy chọn sửa vùng chọn, Style Preset, Prompt gần đây và thư mục nhân vật.
+- Windows: trước khi gỡ plugin cũ để cài bản mới, Connector và bộ cài chép kho cài đặt của Photoshop, rồi đặt lại nếu bị mất.
+- Nhớ thêm Style Preset đang chọn, tỉ lệ ảnh, nơi đặt kết quả và "Gửi bản đồ vùng chọn"; trước đây mỗi lần mở lại Photoshop là về mặc định.
+
 ## 0.12.3
 - Giao diện gọn cho panel hẹp (dưới khoảng 360 px, gồm cả cỡ mặc định): model, số biến thể và mức gộp thành một hàng nút, bấm nút nào thì các lựa chọn của nút đó hiện bên dưới. Phần soạn mô tả thấp đi gần một nửa, nên phần trên không còn bị che.
 - Prompt gần đây thu vào nút ↻ cạnh ô mô tả, mỗi prompt một dòng.

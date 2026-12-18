@@ -71,7 +71,21 @@ try {
     $listed = if ($upia) { try { & $upia /list all 2>&1 | Out-String } catch { '' } } else { '' }
     if ($listed -match 'TTPQ AI Studio') {
         Write-Host 'Removing the copy installed through Creative Cloud...'
+        # Removing it can empty the store that holds the panel's settings: copy it, put it back if gone.
+        $stores = @(Get-ChildItem -Path (Join-Path $env:APPDATA 'Adobe\UXP\PluginsStorage\PHSP\*\External\com.inpaintkit.chatgpt') -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { @{ Folder = $_.FullName; Copy = (Join-Path $env:TEMP ('TTPQ-settings-' + [guid]::NewGuid().ToString('N'))) } })
+        foreach ($store in $stores) { Copy-Item -LiteralPath $store.Folder -Destination $store.Copy -Recurse -Force -ErrorAction SilentlyContinue }
         Start-Process -FilePath $upia -ArgumentList '/remove "TTPQ AI Studio"' -Wait -WindowStyle Hidden
+        foreach ($store in $stores) {
+            if (!(Test-Path -LiteralPath $store.Copy)) { continue }
+            $left = @(Get-ChildItem -LiteralPath (Join-Path $store.Folder 'LocalStorage') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.ldb', '.log' })
+            if (!$left.Count) {
+                Remove-Item -LiteralPath $store.Folder -Recurse -Force -ErrorAction SilentlyContinue
+                New-Item -ItemType Directory -Path (Split-Path -Parent $store.Folder) -Force -ErrorAction SilentlyContinue | Out-Null
+                Copy-Item -LiteralPath $store.Copy -Destination $store.Folder -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath $store.Copy -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     $resultFile = Join-Path $env:TEMP ('TTPQ-plugin-' + [guid]::NewGuid().ToString('N') + '.json')
     $pluginArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $install 'install-plugin.ps1') +

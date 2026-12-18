@@ -309,7 +309,7 @@
         <div class="generation-field">
           <label for="aspect-ratio">Tỉ lệ ảnh</label>
           <sp-dropdown id="aspect-ratio" placeholder="Tự động">
-            <sp-menu slot="options">
+            <sp-menu id="aspect-ratio-menu" slot="options">
               <sp-menu-item selected>Tự động</sp-menu-item>
               <sp-menu-item>Vuông · 1:1</sp-menu-item>
               <sp-menu-item>Dọc · 2:3</sp-menu-item>
@@ -320,7 +320,7 @@
         </div>
         <label for="output-target">Đưa kết quả vào</label>
         <sp-dropdown id="output-target" placeholder="Tài liệu mới">
-          <sp-menu slot="options">
+          <sp-menu id="output-target-menu" slot="options">
             <sp-menu-item selected>Tài liệu mới</sp-menu-item>
             <sp-menu-item>Canvas · Smart Object</sp-menu-item>
           </sp-menu>
@@ -628,7 +628,7 @@
     </div>
     <p id="status-details" hidden></p>
   </div>
-  <script src="panel.js"></script>
+  <script src="main.js"></script>
   <dialog id="rgb-dialog">
     <form method="dialog" class="dialog-body">
       <span class="settings-title">Chuyển sang RGB 8 bit?</span>

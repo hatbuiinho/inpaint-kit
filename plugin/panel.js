@@ -1,6 +1,7 @@
 const { action, app, constants, core, imaging } = require('photoshop');
 const { localFileSystem, formats } = require('uxp').storage;
 const { shell } = require('uxp');
+const savedSettings = require('./settings-file.js');
 const stylePresets = require('./presets.js');
 const { morphMask, chamferDistances, NONZERO } = require('./edge-blend.js');
 const colorMatch = require('./color-match.js');
@@ -11,6 +12,8 @@ const connectionKey = 'ttpq.connection-folder.v1';
 const modelKey = 'ttpq.model.v1';
 const effortKey = 'ttpq.effort.v1';
 const profileFolderKey = 'ttpq.profile-folder.v1';
+const profilePathKey = 'ttpq.profile-folder-path'; // the token above is lost when the plugin is installed again
+const presetKey = 'ttpq.preset';
 const promptLimit = 2400;
 let bridge;
 let connectedSession;
@@ -19,7 +22,7 @@ let activeJob;
 let cancelRequested = false;
 let editMode = true;
 let toolsMode = false;
-let selectedPreset = '';
+let selectedPreset = savedSettings.get(presetKey) ?? '';
 let presetChoices = [];
 let models = [];
 let modelId = '';
@@ -1133,9 +1136,9 @@ async function createImage(edit) {
       warning = ' ⚠ Vùng này chồng lên một tác vụ chưa xong, ảnh mới sẽ không thấy kết quả đó.';
     }
   } else {
-    const ratioIndex = byId('aspect-ratio').selectedIndex;
+    const ratioIndex = generationChoice['aspect-ratio'];
     const useCanvas = ratioIndex === aspectRatios.length;
-    const placeIntoDocument = byId('output-target').selectedIndex === 1;
+    const placeIntoDocument = generationChoice['output-target'] === 1;
     if ((useCanvas || placeIntoDocument) && !app.documents.length) {
       throw new Error('Mở tài liệu Photoshop để dùng tỉ lệ canvas hoặc đặt Smart Object.');
     }
@@ -1806,7 +1809,7 @@ const historyLimit = 8;
 
 function loadHistory() {
   try {
-    const items = JSON.parse(localStorage.getItem(historyKey) ?? '[]');
+    const items = JSON.parse(savedSettings.get(historyKey) ?? '[]');
     return Array.isArray(items) ? items.filter(item => typeof item?.prompt === 'string') : [];
   } catch {
     return [];
@@ -1834,7 +1837,7 @@ function rememberRun(prompt, edit, duration, action = '') {
     historyText(item) !== prompt || item.edit !== edit ||
     historySelectionAction(item) !== historySelectionAction(entry));
   items.unshift(entry);
-  localStorage.setItem(historyKey, JSON.stringify(items.slice(0, historyLimit)));
+  savedSettings.set(historyKey, JSON.stringify(items.slice(0, historyLimit)));
   renderHistory();
 }
 
@@ -2025,7 +2028,7 @@ async function confirmRgb(doc, purpose) {
   const answer = await byId('rgb-dialog').uxpShowModal({ title: 'Chuyển sang RGB 8 bit', resize: 'none' });
   if (answer !== 'ok') return false;
   if (byId('rgb-dialog-auto').checked) {
-    localStorage.setItem(autoRgbKey, '1');
+    savedSettings.set(autoRgbKey, '1');
     byId('auto-rgb').checked = true;
   }
   return true;
@@ -2042,7 +2045,7 @@ async function ensureRgbDocument(purpose) {
   if (psTools.isRgb8(doc)) return;
   const from = psTools.describeMode(doc);
   // CMYK was chosen on purpose for print: always ask before undoing it.
-  const ask = localStorage.getItem(autoRgbKey) !== '1' || psTools.isCmyk(doc);
+  const ask = savedSettings.get(autoRgbKey) !== '1' || psTools.isCmyk(doc);
   if (ask && !await confirmRgb(doc, purpose)) {
     throw new Error(purpose + ' cần ảnh RGB 8 bit; đã giữ nguyên ' + from + '.');
   }
@@ -2070,11 +2073,11 @@ const cmykChoices = psTools.cmykProfiles.concat([{
 }]);
 const cmykIntentKeys = ['relative', 'perceptual'];
 const cmykSettings = { profile: 0, custom: '', intent: 'relative', blackPoint: true, keepCopy: false };
-try { Object.assign(cmykSettings, JSON.parse(localStorage.getItem(cmykKey) || '{}')); } catch { /* defaults */ }
+try { Object.assign(cmykSettings, JSON.parse(savedSettings.get(cmykKey) || '{}')); } catch { /* defaults */ }
 let cmykPreview = null;
 
 function saveCmykSettings() {
-  localStorage.setItem(cmykKey, JSON.stringify(cmykSettings));
+  savedSettings.set(cmykKey, JSON.stringify(cmykSettings));
 }
 
 function cmykOptions() {
@@ -2461,7 +2464,7 @@ function imageLevels() {
       ],
       pick(id) {
         flowSize = id;
-        localStorage.setItem('ttpq.flow-size', id);
+        savedSettings.set('ttpq.flow-size', id);
       },
     };
   }
@@ -2479,7 +2482,7 @@ function imageLevels() {
       ],
       pick(id) {
         chatLevel = id;
-        localStorage.setItem('ttpq.chat-level', id);
+        savedSettings.set('ttpq.chat-level', id);
       },
     };
   }
@@ -2495,8 +2498,8 @@ function imageLevels() {
     ],
     pick(id) {
       effort = id;
-      localStorage.setItem(modelKey, modelId);
-      localStorage.setItem(effortKey, effort);
+      savedSettings.set(modelKey, modelId);
+      savedSettings.set(effortKey, effort);
     },
   };
 }
@@ -2697,11 +2700,11 @@ function renderReferences() {
 
 function loadModels(catalog) {
   models = Array.isArray(catalog) ? catalog : [];
-  const saved = localStorage.getItem(modelKey);
+  const saved = savedSettings.get(modelKey);
   const chosen = models.find(model => model.id === saved) || models.find(model => model.isDefault) || models[0];
   modelId = chosen?.id ?? '';
   renderMenu('model-menu', models.map(model => ({ id: model.id, name: model.label || model.id })), modelId);
-  chooseEffort(chosen?.id === saved ? localStorage.getItem(effortKey) : '');
+  chooseEffort(chosen?.id === saved ? savedSettings.get(effortKey) : '');
 }
 
 function renderPresets() {
@@ -2912,7 +2915,7 @@ function providerChoices() {
 function renderProvider() {
   providerButtons = segmentedControl(byId('provider-buttons'), providerChoices(), currentProvider(), id => {
     imageProvider = id;
-    localStorage.setItem('ttpq.image-provider', id);
+    savedSettings.set('ttpq.image-provider', id);
     updateHeader();
     levelOpen = false;
     optionOpen = null;
@@ -3153,7 +3156,7 @@ function renderAntigravity() {
 async function useConnectionFolder(folder) {
   bridge = folder;
   try {
-    localStorage.setItem(connectionKey, await localFileSystem.createPersistentToken(folder));
+    savedSettings.set(connectionKey, await localFileSystem.createPersistentToken(folder));
   } catch {
     // Full access can reopen the default folder without a token.
   }
@@ -3936,21 +3939,35 @@ byId('submit').addEventListener('click', () => run(() => toolsMode ? runPhotosho
 for (const [id, key, fallback] of [
   ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
   ['align-result', 'ttpq.align', true], ['grain-match', 'ttpq.grain', true], ['cast-shadow', 'ttpq.shadow', false],
+  ['selection-guide', 'ttpq.selection-guide', true],
 ]) {
-  const saved = localStorage.getItem(key);
+  const saved = savedSettings.get(key);
   byId(id).checked = saved ? saved !== 'off' : fallback;
-  byId(id).addEventListener('change', event => localStorage.setItem(key, event.target.checked ? 'on' : 'off'));
+  byId(id).addEventListener('change', event => savedSettings.set(key, event.target.checked ? 'on' : 'off'));
+}
+const generationChoice = { 'aspect-ratio': 0, 'output-target': 0 }; // index in each menu
+for (const [id, key] of [['aspect-ratio', 'ttpq.aspect-ratio'], ['output-target', 'ttpq.output-target']]) {
+  const names = Array.from(byId(id + '-menu').children).map(item => item.textContent);
+  const saved = Number(savedSettings.get(key));
+  if (names[saved] && saved) {
+    generationChoice[id] = saved;
+    renderMenu(id + '-menu', names.map((name, index) => ({ id: index, name })), saved);
+  }
+  byId(id).addEventListener('change', event => {
+    generationChoice[id] = event.target.selectedIndex;
+    savedSettings.set(key, String(event.target.selectedIndex));
+  });
 }
 for (const [id, key, labelId, format] of [
   ['context-amount', 'ttpq.context', 'context-value', value => value + '%'],
   ['mask-amount', 'ttpq.mask-amount', 'mask-value', value => (value > 0 ? '+' : '') + value + ' px'],
 ]) {
   const input = byId(id);
-  const saved = localStorage.getItem(key);
+  const saved = savedSettings.get(key);
   if (saved !== null && Number.isFinite(Number(saved))) input.value = saved;
   const show = () => { byId(labelId).textContent = format(Number(input.value)); };
   input.addEventListener('input', show);
-  input.addEventListener('change', () => { localStorage.setItem(key, String(input.value)); show(); });
+  input.addEventListener('change', () => { savedSettings.set(key, String(input.value)); show(); });
   show();
 }
 byId('recolor').addEventListener('click', () => run(async () => {
@@ -3961,9 +3978,9 @@ byId('tool-copy').addEventListener('click', () => run(copyImageToClipboard));
 byId('tool-restore').addEventListener('click', () => run(restoreSelection));
 byId('tool-rgb').addEventListener('click', () => run(convertActiveToRgb));
 byId('auto-rgb').addEventListener('change', event => {
-  localStorage.setItem(autoRgbKey, event.target.checked ? '1' : '0');
+  savedSettings.set(autoRgbKey, event.target.checked ? '1' : '0');
 });
-byId('auto-rgb').checked = localStorage.getItem(autoRgbKey) === '1';
+byId('auto-rgb').checked = savedSettings.get(autoRgbKey) === '1';
 byId('rgb-dialog-ok').addEventListener('click', () => byId('rgb-dialog').close('ok'));
 byId('cmyk-dialog-ok').addEventListener('click', () => byId('cmyk-dialog').close('ok'));
 byId('cmyk-dialog-cancel').addEventListener('click', () => byId('cmyk-dialog').close('cancel'));
@@ -4008,7 +4025,7 @@ byId('restore-selection').addEventListener('click', () => run(restoreSelection))
 byId('copy-image').addEventListener('click', () => run(copyImageToClipboard));
 byId('history-clear').addEventListener('click', () => {
   if (busy) return;
-  localStorage.removeItem(historyKey);
+  savedSettings.remove(historyKey);
   renderHistory();
 });
 // ---- Settings: four tabs, the accounts with one entry per provider ----
@@ -4026,7 +4043,7 @@ const settingsAccounts = [
   { id: 'antigravity', label: 'NB3', name: 'Nano Banana 3 · Google', card: 'antigravity-card' },
 ];
 const settingsTabKey = 'ttpq.settings-tab';
-let settingsTab = settingsTabs.find(tab => tab.id === localStorage.getItem(settingsTabKey))?.id ?? 'accounts';
+let settingsTab = settingsTabs.find(tab => tab.id === savedSettings.get(settingsTabKey))?.id ?? 'accounts';
 let settingsAccount = null; // the provider in use until one is picked
 let settingsShown = '';
 
@@ -4128,7 +4145,7 @@ function layoutSettings(width) {
 function openSettings(tab, account) {
   settingsTab = tab;
   if (account) settingsAccount = account;
-  localStorage.setItem(settingsTabKey, tab);
+  savedSettings.set(settingsTabKey, tab);
   syncSettings();
 }
 
@@ -4192,8 +4209,8 @@ byId('model').addEventListener('change', event => {
   const choice = models[event.target.selectedIndex];
   if (!choice || choice.id === modelId) return;
   modelId = choice.id;
-  localStorage.setItem(modelKey, modelId);
-  localStorage.setItem(effortKey, '');
+  savedSettings.set(modelKey, modelId);
+  savedSettings.set(effortKey, '');
   chooseEffort('');
 });
 function addReferences(files, character) {
@@ -4251,6 +4268,7 @@ async function loadProfileFolder(folder) {
     profile.search = normalizeProfileName(profile.name);
   }
   profileFolder = folder;
+  if (folder.nativePath && savedSettings.get(profilePathKey) !== folder.nativePath) savedSettings.set(profilePathKey, folder.nativePath);
   byId('profile-folder-status').textContent = folder.name + ' · ' + characterProfiles.length + ' profile';
 }
 
@@ -4269,7 +4287,7 @@ const recentProfilesKey = 'ttpq.swap-recent';
 
 function recentProfiles() {
   try {
-    const keys = JSON.parse(localStorage.getItem(recentProfilesKey) ?? '[]');
+    const keys = JSON.parse(savedSettings.get(recentProfilesKey) ?? '[]');
     return Array.isArray(keys) ? keys : [];
   } catch {
     return [];
@@ -4359,7 +4377,7 @@ function attachProfile(profile) {
 function markMention(key) {
   const added = references.find(reference => reference.key === key);
   if (added) added.fromMention = true;
-  localStorage.setItem(recentProfilesKey, JSON.stringify([key, ...recentProfiles().filter(item => item !== key)].slice(0, 12)));
+  savedSettings.set(recentProfilesKey, JSON.stringify([key, ...recentProfiles().filter(item => item !== key)].slice(0, 12)));
 }
 
 // Put "@name" where the user typed "@", after attach() has added its picture.
@@ -4531,11 +4549,27 @@ async function addPhotoshopReferences(fromLayers, fromSelection) {
   return images.length ? 'Đã thêm ' + images.length + ' ảnh tham chiếu.' : 'Ảnh này đã có trong danh sách tham chiếu.';
 }
 
+async function openSavedProfiles() {
+  const token = savedSettings.get(profileFolderKey);
+  const path = savedSettings.get(profilePathKey)?.replace(/\\/g, '/');
+  const ways = [
+    token && (() => localFileSystem.getEntryForPersistentToken(token)),
+    path && (() => localFileSystem.getEntryWithUrl('file:' + (path.startsWith('/') ? '' : '/') + path)),
+  ].filter(Boolean);
+  for (const open of ways) {
+    try {
+      await loadProfileFolder(await open());
+      return;
+    } catch { /* moved, or the token is from another installation */ }
+  }
+  if (ways.length) byId('profile-folder-status').textContent = 'Chọn lại thư mục profile để cấp quyền.';
+}
+
 async function chooseProfileFolder() {
   const folder = await localFileSystem.getFolder();
   if (!folder) return '';
   await loadProfileFolder(folder);
-  localStorage.setItem(profileFolderKey, await localFileSystem.createPersistentToken(folder));
+  savedSettings.set(profileFolderKey, await localFileSystem.createPersistentToken(folder));
   return characterProfiles.length ? 'Đã có ' + characterProfiles.length + ' nhân vật.' : 'Thư mục chưa có ảnh PNG hoặc JPG.';
 }
 
@@ -4582,6 +4616,7 @@ function decodeReference(base64, size) {
 
 byId('preset').addEventListener('change', event => {
   selectedPreset = presetChoices[event.target.selectedIndex]?.id ?? '';
+  savedSettings.set(presetKey, selectedPreset);
   showPreset();
 });
 byId('customize').addEventListener('click', () => {
@@ -4603,6 +4638,7 @@ byId('paste-preset').addEventListener('click', () => run(async () => {
 byId('save-preset').addEventListener('click', () => run(() => {
   selectedPreset = stylePresets.save(selectedPreset,
     (byId('preset-name').value ?? '').trim(), (byId('preset-style').value ?? '').trim());
+  savedSettings.set(presetKey, selectedPreset);
   renderPresets();
   byId('preset-editor').hidden = true;
   byId('customize').setAttribute('aria-expanded', 'false');
@@ -4660,12 +4696,12 @@ function syncSwap() {
 let variantChoice = 1;
 let variantButtons = [];
 let providerButtons = [];
-let imageProvider = ['antigravity', 'flow', 'chatgpt'].find(id => id === localStorage.getItem('ttpq.image-provider')) ?? 'codex';
+let imageProvider = ['antigravity', 'flow', 'chatgpt'].find(id => id === savedSettings.get('ttpq.image-provider')) ?? 'codex';
 let antigravity = null;
 let flow = null;
 let chatWeb = null;
-let chatLevel = localStorage.getItem('ttpq.chat-level') ?? 'instant'; // '' keeps what the Chrome window is set to
-let flowSize = ['fast', '1k'].find(id => id === localStorage.getItem('ttpq.flow-size')) ?? '2k';
+let chatLevel = savedSettings.get('ttpq.chat-level') ?? 'instant'; // '' keeps what the Chrome window is set to
+let flowSize = ['fast', '1k'].find(id => id === savedSettings.get('ttpq.flow-size')) ?? '2k';
 
 // Tall enough to read the new description without scrolling; UXP has no reliable scrollHeight.
 function rewriteHeight(field, text, least) {
@@ -4790,7 +4826,7 @@ function setupPromptGrip() {
   const fallback = 64;
   const clamp = value => Math.max(48, Math.min(360, Math.round(value)));
   const apply = value => { prompt.style.height = clamp(value) + 'px'; };
-  apply(Number(localStorage.getItem(key)) || fallback);
+  apply(Number(savedSettings.get(key)) || fallback);
   let drag = null;
   const move = event => {
     if (!drag) return;
@@ -4799,7 +4835,7 @@ function setupPromptGrip() {
   const stop = () => {
     if (!drag) return;
     drag = null;
-    localStorage.setItem(key, String(parseInt(prompt.style.height, 10) || fallback));
+    savedSettings.set(key, String(parseInt(prompt.style.height, 10) || fallback));
   };
   const start = event => {
     drag = { y: event.clientY, height: prompt.getBoundingClientRect().height || fallback };
@@ -4811,7 +4847,7 @@ function setupPromptGrip() {
     document.addEventListener(over, move);
     document.addEventListener(up, stop);
   }
-  grip.addEventListener('dblclick', () => { apply(fallback); localStorage.setItem(key, String(fallback)); });
+  grip.addEventListener('dblclick', () => { apply(fallback); savedSettings.set(key, String(fallback)); });
 }
 
 renderVariantButtons();
@@ -4826,15 +4862,8 @@ updateHeader();
 renderAccount();
 renderCodex();
 run(async () => {
-  const profileToken = localStorage.getItem(profileFolderKey);
-  if (profileToken) {
-    try {
-      await loadProfileFolder(await localFileSystem.getEntryForPersistentToken(profileToken));
-    } catch {
-      byId('profile-folder-status').textContent = 'Chọn lại thư mục profile để cấp quyền.';
-    }
-  }
-  const token = localStorage.getItem(connectionKey);
+  await openSavedProfiles();
+  const token = savedSettings.get(connectionKey);
   if (token) {
     try {
       bridge = await localFileSystem.getEntryForPersistentToken(token);

@@ -1,3 +1,5 @@
+const savedSettings = require('./settings-file.js');
+
 module.exports = (() => {
   const storageKey = 'ttpq.style-presets.v1';
   const maxStyleLength = 8000;
@@ -9,7 +11,7 @@ module.exports = (() => {
 
   function loadCustom() {
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+      const saved = JSON.parse(savedSettings.get(storageKey) || '[]');
       return Array.isArray(saved) ? saved.filter(preset =>
         typeof preset?.id === 'string' && preset.id.startsWith('custom-') &&
         typeof preset.name === 'string' && typeof preset.style === 'string') : [];
@@ -36,7 +38,7 @@ module.exports = (() => {
       id = 'custom-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
       presets.push({ id, name, style });
     }
-    localStorage.setItem(storageKey, JSON.stringify(presets));
+    savedSettings.set(storageKey, JSON.stringify(presets));
     return id;
   }
 

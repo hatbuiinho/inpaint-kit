@@ -1,7 +1,7 @@
 // Plugin + Connector updates from GitHub Releases, run by the Connector (the panel cannot
 // start programs). A release carries release.json plus one installer ZIP per platform.
 import { createHash } from 'node:crypto';
-import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osRelease, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -206,6 +206,30 @@ async function tidyRegistrations(version) {
     .catch(error => console.log('[TTPQ] Không gỡ được đăng ký plugin cũ: ' + error.message));
 }
 
+// Removing the plugin can also empty the store where Photoshop keeps its settings. Photoshop is
+// closed here, so the store is copied first and put back if it is gone afterwards. The copy stays.
+export async function keepPluginStorage(storage = join(process.env.APPDATA || '', 'Adobe', 'UXP', 'PluginsStorage', 'PHSP'),
+  copies = join(appDir, 'plugin-storage')) {
+  const inUse = async folder => (await readdir(join(folder, 'LocalStorage')).catch(() => [])).some(name => /\.(ldb|log|sst)$/.test(name));
+  const kept = [];
+  for (const version of await readdir(storage).catch(() => [])) {
+    const folder = join(storage, version, 'External', pluginId);
+    if (!await inUse(folder)) continue;
+    const copy = join(copies, version);
+    await rm(copy, { recursive: true, force: true });
+    await cp(folder, copy, { recursive: true });
+    kept.push({ folder, copy });
+  }
+  return async () => {
+    for (const { folder, copy } of kept) {
+      if (await inUse(folder)) continue;
+      await rm(folder, { recursive: true, force: true });
+      await cp(copy, folder, { recursive: true });
+      console.log('[TTPQ] Đã đặt lại cài đặt của plugin sau khi cài.');
+    }
+  };
+}
+
 // Install the plugin through Adobe's installer and check the version it reports. When that
 // fails, leave the .ccx in Downloads so the user can double-click it.
 // Windows: Creative Cloud refuses some Photoshop installs ("Compatible app required"), so the
@@ -244,7 +268,13 @@ async function installCcx(path, version, signal) {
   const upia = await upiaPath();
   let problem = 'Không tìm thấy trình cài plugin của Adobe (Creative Cloud).';
   if (process.platform === 'win32') {
-    problem = await installCcxWindows(path, version, upia, signal);
+    const note = error => console.log('[TTPQ] Không giữ được cài đặt của plugin: ' + error.message);
+    const putBack = await keepPluginStorage().catch(note);
+    try {
+      problem = await installCcxWindows(path, version, upia, signal);
+    } finally {
+      await putBack?.().catch(note);
+    }
     if (!problem) return { pluginInstalled: true, manualCcx: null };
   } else if (upia) {
     try {
