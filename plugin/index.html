@@ -127,23 +127,35 @@
     #preset-editor label { margin-top: 6px; }
     #save-preset { margin-top: 6px; }
     #settings-toggle[aria-pressed="true"] { background: #365587; border-radius: 5px; }
-    .settings-head { justify-content: flex-start; margin: 8px 0 8px -6px; }
+    /* Settings replace the form and scroll by themselves, so the tabs stay in place. panel.js sets data-layout from the
+       panel's width: "row" puts the tabs on top, "column" at the left with the accounts listed under their tab. */
+    #settings-view { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 12px; }
+    .settings-open #form-scroll { display: none; }
+    .settings-head { justify-content: flex-start; flex-shrink: 0; margin: 6px 0 6px -6px; }
     #settings-back { min-width: 28px; }
-    .settings-page[hidden], #settings-home[hidden], #settings-alert[hidden], .settings-row[hidden] { display: none; }
-    .settings-group { margin: 10px 0 4px 2px; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; color: #8b8f9a; }
-    .settings-group:first-child { margin-top: 0; }
-    .settings-rows { border: 1px solid #41434a; border-radius: 8px; background: #292a2f; overflow: hidden; }
-    .settings-row { display: flex; flex-direction: row; align-items: center; min-height: 36px; padding: 6px 10px; border-top: 1px solid #36373d; cursor: pointer; }
-    .settings-row:first-child { border-top: none; }
-    .settings-row:hover { background: #313238; }
-    .settings-row-text { flex: 1 1 auto; min-width: 0; }
-    .settings-row-name { display: block; font-size: 12px; color: #eeeff2; }
-    .settings-row-sub { display: block; margin-top: 1px; font-size: 10px; color: #8b8f9a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .settings-row-value { flex-shrink: 0; max-width: 45%; margin-left: 8px; font-size: 11px; color: #a9adb8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .settings-row-value[data-tone="ok"] { color: #7fd19b; }
-    .settings-row-value[data-tone="warn"] { color: #f0c27a; }
-    .settings-row-arrow { flex-shrink: 0; margin-left: 6px; color: #6f737d; }
-    #settings-alert { margin: 0 0 10px; padding: 8px 10px; border: 1px solid #6b5426; border-radius: 8px; background: #3a3020; color: #f0c27a; font-size: 11px; cursor: pointer; }
+    #settings-body { display: flex; flex: 1 1 0; min-height: 0; }
+    #settings-body[data-layout="row"] { flex-direction: column; }
+    #settings-body[data-layout="column"] { flex-direction: row; }
+    #settings-nav { flex-shrink: 0; }
+    #settings-detail { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+    #settings-detail .section { max-width: 560px; }
+    .settings-item { display: flex; flex-direction: row; align-items: center; box-sizing: border-box; border: 1px solid transparent; border-radius: 6px; font-size: 12px; line-height: 16px; color: #c3c6d0; cursor: pointer; white-space: nowrap; }
+    .settings-item:hover { background: #393b42; color: #fff; }
+    .settings-item:focus { outline: none; border-color: #86aaf5; }
+    .settings-item.is-selected { background: #365587; color: #fff; font-weight: 700; }
+    .settings-mark { flex-shrink: 0; margin-left: 4px; font-weight: 700; }
+    .settings-mark[data-tone="ok"] { color: #7fd19b; }
+    .settings-mark[data-tone="warn"] { color: #f0b45b; }
+    [data-layout="row"] #settings-tabs { display: flex; flex-flow: row wrap; padding: 2px; border: 1px solid #41434a; border-radius: 8px; background: #2a2b30; }
+    [data-layout="row"] #settings-tabs .settings-item { flex: 1 1 auto; justify-content: center; padding: 4px 1px; font-size: 11px; }
+    [data-layout="row"] #settings-accounts { display: flex; flex-flow: row wrap; margin-top: 6px; }
+    [data-layout="row"] #settings-accounts .settings-item { margin: 0 4px 4px 0; padding: 2px 7px; border-color: #4a4c55; background: #2f3036; }
+    [data-layout="row"] #settings-accounts .settings-item.is-selected { border-color: #8fb0f7; background: #365587; }
+    [data-layout="row"] #settings-detail { margin-top: 6px; }
+    [data-layout="column"] #settings-nav { width: 118px; margin-right: 10px; padding-right: 8px; border-right: 1px solid #3c3d43; overflow-y: auto; overflow-x: hidden; }
+    [data-layout="column"] .settings-item { justify-content: space-between; margin-bottom: 2px; padding: 5px 7px; }
+    [data-layout="column"] #settings-accounts { margin: 0 0 4px 8px; }
+    .settings-page[hidden], .settings-item[hidden], #settings-body #settings-accounts[hidden] { display: none; }
     /* In Settings only the status line stays below: what was typed and the tasks keep running unseen. */
     .settings-open #prompt-grip, .settings-open #selection-actions, .settings-open #character-swap, .settings-open #prompt-head, .settings-open #provider-row, .settings-open #variant-row, .settings-open #actions,
     .settings-open #swap-who-row, .settings-open #prompt, .settings-open #prompt-hint, .settings-open #rewrite-result, .settings-open #profile-suggestions,
@@ -400,34 +412,35 @@
         <p id="preset-note"></p>
       </div>
     </div>
-
-    <div id="settings-view" class="form-inner" hidden>
-      <div class="row settings-head">
-        <sp-action-button id="settings-back" quiet title="Quay lại (Esc)">←</sp-action-button>
-        <span id="settings-title" class="settings-title">Cài đặt</span>
+  </div>
+  <div id="settings-view" hidden>
+    <div class="row settings-head">
+      <sp-action-button id="settings-back" quiet title="Đóng Cài đặt (Esc)">←</sp-action-button>
+      <span class="settings-title">Cài đặt</span>
+    </div>
+    <div id="settings-body" data-layout="row">
+      <div id="settings-nav" role="navigation" aria-label="Các mục Cài đặt">
+        <div id="settings-tabs"></div>
+        <div id="settings-accounts" role="group" aria-label="Tài khoản"></div>
       </div>
-      <!-- Settings work like a phone's: a short list, and one page for each entry. -->
-      <div id="settings-home">
-        <div id="settings-alert" role="button" tabindex="0" hidden></div>
-        <div id="settings-list"></div>
-      </div>
-      <div class="settings-page" data-page="codex" hidden>
+      <div id="settings-detail" role="region" aria-label="Nội dung mục đang chọn">
+      <div id="settings-codex" class="settings-page" hidden>
       <div id="account-card" class="section" aria-live="polite"></div>
       </div>
-      <div class="settings-page" data-page="antigravity" hidden>
+      <div id="settings-antigravity" class="settings-page" hidden>
       <div id="antigravity-card" class="section" aria-live="polite" hidden></div>
       </div>
-      <div class="settings-page" data-page="chat" hidden>
+      <div id="settings-chat" class="settings-page" hidden>
       <div id="chat-card" class="section" aria-live="polite" hidden></div>
       </div>
-      <div class="settings-page" data-page="flow" hidden>
+      <div id="settings-flow" class="settings-page" hidden>
       <div id="flow-card" class="section" aria-live="polite" hidden></div>
       </div>
-      <div class="settings-page" data-page="system" hidden>
+      <div id="settings-system" class="settings-page" hidden>
       <div id="codex-card" class="section" aria-live="polite"></div>
       <div id="version-card" class="section" aria-live="polite"></div>
       </div>
-      <div class="settings-page" data-page="model" hidden>
+      <div id="settings-model" class="settings-page" hidden>
       <div id="model-card" class="section">
         <div class="section-head">
           <span class="section-title">Model của Codex</span>
@@ -440,7 +453,7 @@
         <span class="option-hint flush">Effort chọn ở màn hình chính, cạnh thời gian ước tính.</span>
       </div>
       </div>
-      <div class="settings-page" data-page="edit" hidden>
+      <div id="settings-edit" class="settings-page" hidden>
       <div id="edit-options" class="section">
         <div class="section-head">
           <span class="section-title">Sửa vùng chọn</span>
@@ -494,7 +507,7 @@
 
       </div>
       </div>
-      <div class="settings-page" data-page="preset" hidden>
+      <div id="settings-preset" class="settings-page" hidden>
       <div class="section">
         <div class="row">
           <span class="field-label">Style Preset</span>
@@ -513,7 +526,7 @@
         </div>
       </div>
       </div>
-      <div class="settings-page" data-page="profile" hidden>
+      <div id="settings-profile" class="settings-page" hidden>
       <div class="section">
         <span class="field-label">Profile nhân vật</span>
         <sp-action-button id="choose-profile-folder" quiet>Chọn thư mục profile…</sp-action-button>
@@ -521,12 +534,13 @@
         <p class="hint">Gõ @ trong mô tả để gắn profile làm ảnh tham chiếu.</p>
       </div>
       </div>
-      <div class="settings-page" data-page="history" hidden>
+      <div id="settings-history" class="settings-page" hidden>
       <div class="section">
         <div class="row">
           <span class="field-label">Prompt gần đây</span>
           <sp-action-button id="history-clear" quiet>Xóa lịch sử</sp-action-button>
         </div>
+      </div>
       </div>
       </div>
     </div>

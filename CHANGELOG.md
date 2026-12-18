@@ -1,5 +1,8 @@
 # Thay đổi
 
+## 0.12.2
+- Cài đặt đổi từ danh sách sang 4 tab: Tài khoản, Tạo ảnh, Thư viện, Hệ thống. Chuyển mục không cần quay lại. Tab nằm ngang khi panel hẹp và tự thành cột bên trái khi panel rộng; thanh tab đứng yên khi cuộn. Dấu ✓ là đã sẵn sàng, dấu ! là cần bạn xử lý. Cài đặt mở lại đúng tab dùng lần trước.
+
 ## 0.12.1
 - Cài đặt gọn như trên điện thoại: một danh sách ngắn có trạng thái từng mục (tài khoản, model, sửa vùng chọn, preset, profile, phiên bản), bấm vào thì mở trang riêng; ← hoặc Esc để quay lại. Mục cần bạn xử lý hiện ở đầu danh sách. Khi ở Cài đặt, ô mô tả và danh sách tác vụ được ẩn để có thêm chỗ; tác vụ vẫn chạy và dòng trạng thái vẫn hiện.
 - Sửa lỗi nút ✨ Viết rõ và ＋ Thay ai? phải bấm 2 lần khi đang gõ mô tả.

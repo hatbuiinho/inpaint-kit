@@ -154,14 +154,14 @@ Connector bản cũ chạy từng ảnh một.
 
 ## Đăng nhập và Connector
 
-Mở **Cài đặt** (hoặc bấm dòng trạng thái kết nối trên header để vào thẳng trang tài khoản của model đang dùng). Cài đặt là một danh sách ngắn, mỗi mục ghi trạng thái ở bên phải; bấm vào mục để mở trang riêng, **←** hoặc Esc để quay lại. Trong trang **Codex · ChatGPT**:
+Mở **Cài đặt** (hoặc bấm dòng trạng thái kết nối trên header để vào thẳng trang tài khoản của model đang dùng). Cài đặt có 4 tab: **Tài khoản**, **Tạo ảnh**, **Thư viện** và **Hệ thống**; tab nằm ngang khi panel hẹp và thành cột bên trái khi panel rộng. Dấu ✓ là đã sẵn sàng, dấu ! là cần bạn xử lý; **←** hoặc Esc để đóng. Trong **Tài khoản → Codex**:
 
 - **Đăng nhập bằng trình duyệt**: panel mở trang đăng nhập ChatGPT; đăng nhập xong, Connector nhận phiên và panel tự kết nối. Không cần Terminal.
 - **Dùng mã thiết bị**: panel hiện mã và trang `auth.openai.com/codex/device`; dùng khi trình duyệt không quay lại được Connector. Nếu trang báo chưa bật, bật *device code authorization* trong phần bảo mật của ChatGPT.
 - Thẻ tài khoản hiện email, gói, hạn mức Codex 5 giờ / 7 ngày và giờ đặt lại; có **Đổi tài khoản** và **Đăng xuất**.
 - Khi phiên hết hạn, dòng trạng thái có nút **Đăng nhập lại**; prompt và vùng chọn vẫn giữ nguyên.
 
-**Connector & Codex** cho biết bản Codex CLI đang chạy, bản *đã kiểm chứng* với plugin và bản mới nhất trên npm (kiểm tra tối đa 1 lần/ngày). **Cập nhật** tải bản mới và chạy thử (đọc tài khoản, danh sách model, tạo luồng; không tốn lượt tạo ảnh) trước khi chuyển. Chạy thử lỗi thì giữ bản cũ. Chạy thử đạt thì Connector tự khởi động lại với bản mới; **Quay lại** đưa về bản trước. Phiên bản lưu trong `codex.json` của thư mục kết nối; phiên đăng nhập ChatGPT nằm trong `~/.codex` nên không mất khi đổi bản.
+Trong tab **Hệ thống**, **Connector & Codex** cho biết bản Codex CLI đang chạy, bản *đã kiểm chứng* với plugin và bản mới nhất trên npm (kiểm tra tối đa 1 lần/ngày). **Cập nhật** tải bản mới và chạy thử (đọc tài khoản, danh sách model, tạo luồng; không tốn lượt tạo ảnh) trước khi chuyển. Chạy thử lỗi thì giữ bản cũ. Chạy thử đạt thì Connector tự khởi động lại với bản mới; **Quay lại** đưa về bản trước. Phiên bản lưu trong `codex.json` của thư mục kết nối; phiên đăng nhập ChatGPT nằm trong `~/.codex` nên không mất khi đổi bản.
 
 Helper và panel trao đổi yêu cầu qua phiên riêng bên trong thư mục cục bộ cố định.
 Helper chỉ xóa phiên của mình khi dừng, không xóa thư mục đã được Photoshop cấp quyền.
@@ -187,7 +187,7 @@ cần chỉnh; các ảnh tham chiếu chỉ hướng dẫn kết quả. Ảnh c
 Codex khi chạy tác vụ; gỡ khỏi panel không xóa tệp gốc.
 
 Để dùng **profile nhân vật**, đặt ảnh PNG/JPG theo tên nhân vật (ví dụ
-`Tu sĩ An.png`), rồi chọn thư mục trong **Cài đặt → Profile nhân vật → Chọn thư mục profile…** hoặc
+`Tu sĩ An.png`), rồi chọn thư mục trong **Cài đặt → Thư viện → Chọn thư mục profile…** hoặc
 **⇄ Nhân vật → ＋ → Thư mục…**.
 Gõ `@Tu` trong ô mô tả và chọn đúng ảnh trong danh sách gợi ý. Profile
 được thêm vào danh sách tham chiếu với vai trò **Sản phẩm / Nhân vật**
@@ -213,7 +213,7 @@ trả về. Model vẫn có thể thay đổi hình học bên trong mask.
 
 Ngay trên nút chạy có mục **Model**: **ChatGPT** (GPT Image qua trang ChatGPT, xem mục *ChatGPT web*), **Codex** (GPT Image qua Codex, trước đây tên là GPT), **NB3** (Nano Banana 3 qua Antigravity) và **Flow** (Nano Banana 3 qua Google Flow, xem mục sau). Nano Banana 3 chạy qua Antigravity CLI (`agy`) chính thức của Google, dùng tài khoản Google cá nhân đã đăng nhập trên máy, không cần API key.
 
-1. Trong panel, mở **Cài đặt → Nano Banana 3 · Google**, bấm **Kiểm tra**. Nếu máy chưa có Antigravity CLI, bấm **Cài Antigravity CLI**: Connector chạy script cài chính thức của Google cho riêng người dùng này, không cần quyền Administrator, rồi mở bước đăng nhập.
+1. Trong panel, mở **Cài đặt → Tài khoản → NB3**, bấm **Kiểm tra**. Nếu máy chưa có Antigravity CLI, bấm **Cài Antigravity CLI**: Connector chạy script cài chính thức của Google cho riêng người dùng này, không cần quyền Administrator, rồi mở bước đăng nhập.
 2. Đăng nhập Google. Nếu máy đã có CLI, bấm **Đăng nhập Google** hoặc chạy `agy login`.
 3. Bấm **Kiểm tra lại**, rồi chọn **NB3** ở mục Model.
 
@@ -226,7 +226,7 @@ Ngay trên nút chạy có mục **Model**: **ChatGPT** (GPT Image qua trang Cha
 
 Flow dùng hạn mức tạo ảnh của gói Google AI, tách khỏi hạn mức của Antigravity. Connector thao tác trang Flow trong một cửa sổ Chrome riêng, do bạn tự đăng nhập.
 
-Cần Google Chrome 144 trở lên. Trong **Cài đặt → Google Flow**, làm lần lượt:
+Cần Google Chrome 144 trở lên. Trong **Cài đặt → Tài khoản → Flow**, làm lần lượt:
 
 1. **1 · Đăng nhập**: mở cửa sổ Chrome riêng để bạn đăng nhập Google; trong lúc đó Connector không kết nối vào cửa sổ. Lần đầu Connector tải thêm thư viện `playwright-core` từ npm (khoảng 14 MB).
 2. **2 · Cho phép**: mở trang hướng dẫn trong cửa sổ đó. Bấm **Sao chép**, dán `chrome://inspect/#remote-debugging` vào tab mới (Chrome không cho phần mềm tự mở địa chỉ này), rồi đánh dấu **Allow remote debugging for this browser instance**. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ CHROME CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
@@ -251,7 +251,7 @@ Cách thao tác trang Flow được phỏng theo [flow-mcp](https://github.com/G
 
 ## ChatGPT web (thử nghiệm)
 
-Tạo ảnh bằng một đoạn chat trên trang ChatGPT, trong cùng cửa sổ Chrome riêng với Google Flow. Cần Google Chrome 144 trở lên. Trong **Cài đặt → ChatGPT web**:
+Tạo ảnh bằng một đoạn chat trên trang ChatGPT, trong cùng cửa sổ Chrome riêng với Google Flow. Cần Google Chrome 144 trở lên. Trong **Cài đặt → Tài khoản → ChatGPT**:
 
 1. **1 · Đăng nhập**: tự đăng nhập ChatGPT trong cửa sổ Chrome vừa mở.
 2. **2 · Cho phép**: giống bước 2 của Google Flow; bỏ qua nếu đã làm cho Flow.

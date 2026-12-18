@@ -242,7 +242,7 @@ async function setLevel(page, level, signal) {
   }
   if (!found) await menu.go(before);
   await menu.close();
-  if (!found) throw chatError('ChatGPT không còn mức trả lời “' + level + '”. Chưa gửi yêu cầu. Mở Cài đặt → ChatGPT web, bấm 3 · Kết nối để đọc lại danh sách rồi chọn mức khác.');
+  if (!found) throw chatError('ChatGPT không còn mức trả lời “' + level + '”. Chưa gửi yêu cầu. Mở Cài đặt → Tài khoản → ChatGPT, bấm 3 · Kết nối để đọc lại danh sách rồi chọn mức khác.');
   if (!await waitFor(() => matches().catch(() => false), 4000, signal)) throw chatError('ChatGPT không giữ đúng mức trả lời đã chọn. Chưa gửi yêu cầu; hãy chạy lại.');
 }
 
@@ -407,7 +407,7 @@ async function send(page, { workspace, prompt, images, level, signal, onSlow }) 
 // images: absolute paths inside workspace, in the attachment order the prompt uses.
 // onSlow: the window's own choice is not Instant, so the picture will take longer.
 export async function chatImage({ workspace, prompt, images, level, signal, onStarted, onSlow }) {
-  if (!await hasLibrary()) throw setupError('Chưa thiết lập ChatGPT web. Mở Cài đặt → ChatGPT web → Đăng nhập.');
+  if (!await hasLibrary()) throw setupError('Chưa thiết lập ChatGPT web. Mở Cài đặt → Tài khoản → ChatGPT → Đăng nhập.');
   const end = Date.now() + 330_000; // the panel gives up after six minutes
   const times = [];
   let mark = Date.now();

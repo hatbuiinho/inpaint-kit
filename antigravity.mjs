@@ -70,7 +70,7 @@ function runAgy(command, args, { cwd, signal, timeoutMs, onLine, label = 'Antigr
 
 function antigravityError(text) {
   if (/authentication|sign in|log in|not logged in|\b401\b/i.test(text)) {
-    const error = new Error('Cần đăng nhập Google cho Antigravity. Mở Cài đặt → Nano Banana → Đăng nhập Google.');
+    const error = new Error('Cần đăng nhập Google cho Antigravity. Mở Cài đặt → Tài khoản → NB3 → Đăng nhập Google.');
     error.needsGoogleLogin = true;
     return error;
   }
@@ -140,7 +140,7 @@ export async function antigravityInstall(signal) {
 // `agy login` may ask which plan to use, so it needs a real terminal window.
 export async function antigravityLogin() {
   const command = await findAgy();
-  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Nano Banana → Cài Antigravity CLI.');
+  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Tài khoản → NB3 → Cài Antigravity CLI.');
   const windows = process.platform === 'win32';
   const script = join(root, windows ? 'google-login.cmd' : 'google-login.command');
   await writeFile(script, windows ? '@echo off\r\n"' + command + '" login\r\npause\r\n'
@@ -179,7 +179,7 @@ async function findResult(id, response) {
 // images: absolute paths inside workspace, in the attachment order the prompt uses.
 export async function antigravityImage({ workspace, prompt, images, ratio, signal, onStarted }) {
   const command = await findAgy();
-  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Nano Banana → Cài Antigravity CLI.');
+  if (!command) throw new Error('Chưa cài Antigravity CLI. Mở Cài đặt → Tài khoản → NB3 → Cài Antigravity CLI.');
   const request = [
     'Make exactly one image with the built-in image generation tool: one attempt, no retries and no second version. ' +
       'Do not run commands, write files, browse, or ask questions.',

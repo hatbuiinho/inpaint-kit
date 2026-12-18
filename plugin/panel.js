@@ -1218,7 +1218,7 @@ function createRewriter({ field, button, result, gather, grow }) {
     if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
     const session = await findSession();
     if (session.name !== connectedSession || !account?.rewrite) await checkConnection(session);
-    if (!account?.rewrite) throw new Error('Connector chưa hỗ trợ Viết rõ. Cập nhật trong Cài đặt → Phiên bản.');
+    if (!account?.rewrite) throw new Error('Connector chưa hỗ trợ Viết rõ. Cập nhật trong Cài đặt → Hệ thống.');
     if (account.auth !== 'chatgpt') {
       const error = new Error('Viết rõ dùng Codex, cần đăng nhập ChatGPT trước.');
       error.needsLogin = true;
@@ -2198,7 +2198,7 @@ async function runPhotoshopAgent() {
   if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
   const session = await findSession();
   if (!account?.photoshopAgent) await checkConnection(session).catch(() => {});
-  if (!account?.photoshopAgent) throw new Error('Connector chưa hỗ trợ Codex · Photoshop. Cập nhật trong Cài đặt → Phiên bản.');
+  if (!account?.photoshopAgent) throw new Error('Connector chưa hỗ trợ Codex · Photoshop. Cập nhật trong Cài đặt → Hệ thống.');
   if (account.auth !== 'chatgpt') {
     const error = new Error('Cần đăng nhập ChatGPT để dùng Codex.');
     error.needsLogin = true;
@@ -2343,7 +2343,7 @@ async function readCopyPixels() {
 async function copyImageToClipboard() {
   const session = await findSession();
   if (!account?.clipboard) await checkConnection(session).catch(() => {});
-  if (!account?.clipboard) throw new Error('Connector chưa hỗ trợ Chép ảnh. Cập nhật trong Cài đặt → Phiên bản.');
+  if (!account?.clipboard) throw new Error('Connector chưa hỗ trợ Chép ảnh. Cập nhật trong Cài đặt → Hệ thống.');
   const capture = await readCopyPixels();
   await call({
     type: 'copy-image', width: capture.width, height: capture.height, components: capture.components,
@@ -2469,7 +2469,7 @@ function imageLevels() {
     return {
       current: chatLevel, label: chatLevel === '' ? 'Chrome' : chatLevelLabel(),
       hint: chatWeb?.levels?.length ? 'Instant nhanh nhất. ChatGPT nhớ mức này cho cả các đoạn chat mới của bạn.'
-        : 'Để có thêm mức: Cài đặt → ChatGPT web → 3 · Kết nối.',
+        : 'Để có thêm mức: Cài đặt → Tài khoản → ChatGPT → 3 · Kết nối.',
       choices: [
         { id: 'instant', label: 'Instant', title: 'Nhanh nhất' },
         ...names.map(name => ({ id: name, label: name, title: name + ' · suy nghĩ trước khi vẽ, chậm hơn Instant' })),
@@ -2484,7 +2484,7 @@ function imageLevels() {
   const model = models.find(item => item.id === modelId);
   if (provider !== 'codex' || !model?.efforts?.length) return null;
   return {
-    current: effort, label: effortLabel(effort) || 'Auto', title: (model.label || model.id) + ' · đổi model trong Cài đặt',
+    current: effort, label: effortLabel(effort) || 'Auto', title: (model.label || model.id) + ' · đổi model trong Cài đặt → Tạo ảnh',
     hint: 'Mức cao hơn chờ lâu hơn, chưa chắc ảnh đẹp hơn.',
     choices: [
       { id: '', label: 'Auto', title: model.efforts.includes('low') ? 'Dùng mức ' + effortLabel('low') + ' để có ảnh nhanh nhất.'
@@ -3912,26 +3912,36 @@ byId('history-clear').addEventListener('click', () => {
   localStorage.removeItem(historyKey);
   renderHistory();
 });
-// ---- Settings: a short list, and one page for each entry, like a phone's ----
+// ---- Settings: four tabs, the accounts with one entry per provider ----
 // The composer below is hidden meanwhile; tasks keep running and the status line stays.
-let settingsPage = null;
-
-const settingsPages = {
-  codex: 'Codex · ChatGPT', chat: 'ChatGPT web', flow: 'Google Flow', antigravity: 'Nano Banana 3 · Google',
-  model: 'Model của Codex', edit: 'Sửa vùng chọn', preset: 'Style Preset', profile: 'Profile nhân vật',
-  history: 'Prompt gần đây', system: 'Connector & phiên bản',
-};
+const settingsTabs = [
+  { id: 'accounts', label: 'Tài khoản', pages: ['codex', 'chat', 'flow', 'antigravity'] },
+  { id: 'create', label: 'Tạo ảnh', pages: ['model', 'edit'] },
+  { id: 'library', label: 'Thư viện', pages: ['preset', 'profile', 'history'] },
+  { id: 'system', label: 'Hệ thống', pages: ['system'] },
+];
+const settingsAccounts = [
+  { id: 'codex', label: 'Codex', name: 'Codex · ChatGPT' },
+  { id: 'chat', label: 'ChatGPT', name: 'ChatGPT web', card: 'chat-card' },
+  { id: 'flow', label: 'Flow', name: 'Google Flow', card: 'flow-card' },
+  { id: 'antigravity', label: 'NB3', name: 'Nano Banana 3 · Google', card: 'antigravity-card' },
+];
+const settingsTabKey = 'ttpq.settings-tab';
+let settingsTab = settingsTabs.find(tab => tab.id === localStorage.getItem(settingsTabKey))?.id ?? 'accounts';
+let settingsAccount = null; // the provider in use until one is picked
+let settingsShown = '';
+let settingsTimer;
 
 // Where to go for the provider in use: its account page.
 function providerPage() {
   return useFlow() ? 'flow' : useChatWeb() ? 'chat' : useAntigravity() ? 'antigravity' : 'codex';
 }
 
-// [value, tone] shown at the right of a row; tone 'warn' also counts for the line at the top.
+// [text, tone]: the mark on an entry, and what its tooltip says.
 function settingsState(page) {
   const ready = connectorState === 'ready';
   if (page === 'codex') {
-    if (!ready) return [connectorState === 'searching' ? 'Đang tìm…' : 'Chưa có Connector', 'warn'];
+    if (!ready) return connectorState === 'searching' ? ['Đang tìm…', ''] : ['Chưa có Connector', 'warn'];
     if (loginState) return ['Đang đăng nhập…', ''];
     return account?.auth === 'chatgpt' ? [planLabel(account.plan), 'ok'] : ['Chưa đăng nhập', 'warn'];
   }
@@ -3939,76 +3949,101 @@ function settingsState(page) {
   if (page === 'flow') return !flow ? ['Chưa kiểm tra', ''] : !flow.chrome ? ['Chưa có Chrome', 'warn'] : flow.signedIn ? ['Đã kết nối', 'ok'] : ['Chưa kết nối', 'warn'];
   if (page === 'antigravity') return !antigravity ? ['Chưa kiểm tra', ''] : !antigravity.installed ? ['Chưa cài', 'warn'] : antigravity.signedIn === false ? ['Chưa đăng nhập', 'warn'] : ['Sẵn sàng', 'ok'];
   if (page === 'system') {
-    if (!ready) return ['Connector chưa chạy', 'warn'];
+    if (!ready) return connectorState === 'searching' ? ['Đang tìm…', ''] : ['Connector chưa chạy', 'warn'];
     if (connectorOutdated()) return ['Cần cập nhật Connector', 'warn'];
     return appUpdateInfo?.newer ? ['Có bản ' + appUpdateInfo.latest, 'warn'] : ['Plugin ' + pluginVersion(), ''];
   }
-  if (page === 'edit') return ['Ngữ cảnh ' + byId('context-value').textContent, ''];
-  if (page === 'profile') return [byId('profile-folder-status').textContent || 'Chưa chọn thư mục', ''];
   return ['', ''];
 }
 
-const settingsGroups = [
-  ['TÀI KHOẢN', ['codex', 'chat', 'flow', 'antigravity']],
-  ['TẠO ẢNH', ['model', 'edit', 'preset', 'profile', 'history']],
-  ['HỆ THỐNG', ['system']],
-];
-const settingsSubs = {
-  model: 'Lượt Codex đọc và soạn yêu cầu', preset: 'Sửa preset đang chọn', history: 'Xóa các prompt đã lưu',
-};
+// The entries are made once and only updated: replacing one between mousedown and mouseup would lose the click.
+function settingsItem(label, open) {
+  const mark = el('span', { class: 'settings-mark', 'aria-hidden': 'true' });
+  const node = el('div', { class: 'settings-item', role: 'button', tabindex: '0' }, el('span', {}, label), mark);
+  node.addEventListener('click', open);
+  node.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    open();
+  });
+  return { node, mark };
+}
+for (const tab of settingsTabs) {
+  tab.item = settingsItem(tab.label, () => openSettings(tab.id));
+  tab.item.node.setAttribute('data-tab', tab.id);
+  byId('settings-tabs').appendChild(tab.item.node);
+}
+for (const entry of settingsAccounts) {
+  entry.item = settingsItem(entry.label, () => openSettings('accounts', entry.id));
+  entry.item.node.setAttribute('data-account', entry.id);
+  byId('settings-accounts').appendChild(entry.item.node);
+}
 
-function renderSettingsHome() {
-  const list = byId('settings-list');
-  if (byId('settings-view').hidden || !list) return;
-  list.textContent = '';
-  for (const [title, pages] of settingsGroups) {
-    // A provider the Connector does not offer has no page to open.
-    const shown = pages.filter(page => !['chat', 'flow', 'antigravity'].includes(page) || !settingsCard(page).hidden);
-    if (!shown.length) continue;
-    list.appendChild(el('div', { class: 'settings-group' }, title));
-    const rows = el('div', { class: 'settings-rows' });
-    for (const page of shown) {
-      const [value, tone] = settingsState(page);
-      const row = el('div', { class: 'settings-row', role: 'button', tabindex: '0', 'data-page': page },
-        el('div', { class: 'settings-row-text' }, el('span', { class: 'settings-row-name' }, settingsPages[page]),
-          settingsSubs[page] ? el('span', { class: 'settings-row-sub' }, settingsSubs[page]) : null),
-        value ? el('span', { class: 'settings-row-value', 'data-tone': tone, title: value }, value) : null,
-        el('span', { class: 'settings-row-arrow', 'aria-hidden': 'true' }, '›'));
-      row.addEventListener('click', () => openSettingsPage(page));
-      row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') openSettingsPage(page); });
-      rows.appendChild(row);
-    }
-    list.appendChild(rows);
+function paintSettingsItem({ node, mark }, selected, [text, tone] = ['', ''], name = '') {
+  node.setAttribute('class', selected ? 'settings-item is-selected' : 'settings-item');
+  node.setAttribute('aria-pressed', String(selected));
+  const title = [name, text].filter(Boolean).join(': ');
+  node.title = title;
+  if (title) node.setAttribute('aria-label', title);
+  mark.textContent = tone === 'ok' ? '✓' : tone === 'warn' ? '!' : '';
+  mark.setAttribute('data-tone', tone);
+}
+
+function syncSettings() {
+  if (byId('settings-view').hidden) return;
+  const column = byId('settings-body').getAttribute('data-layout') === 'column';
+  // A provider the Connector does not offer (or not yet) has nothing to show; its choice is kept for later.
+  const offered = entry => !entry.card || !byId(entry.card).hidden;
+  const wanted = settingsAccounts.find(entry => entry.id === (settingsAccount ?? providerPage()));
+  const account = offered(wanted) ? wanted.id : 'codex';
+  const onAccounts = settingsTab === 'accounts';
+  for (const tab of settingsTabs) {
+    // In the column every account shows its own mark, and the selected one stands for the tab.
+    const state = tab.id === 'system' ? settingsState('system') : tab.id === 'accounts' && !column ? settingsState(providerPage()) : undefined;
+    paintSettingsItem(tab.item, tab.id === settingsTab && !(column && onAccounts),
+      state?.[1] === 'warn' ? state : undefined, tab.label);
   }
-  // The provider in use first, then the Connector; other providers' problems wait for their page.
-  const alert = byId('settings-alert');
-  const urgent = [providerPage(), 'system'].find(page => settingsState(page)[1] === 'warn');
-  alert.hidden = !urgent;
-  alert.textContent = urgent ? '⚠ ' + settingsPages[urgent] + ': ' + settingsState(urgent)[0] + ' ›' : '';
-  alert.dataset.page = urgent ?? '';
+  for (const entry of settingsAccounts) {
+    entry.item.node.hidden = !offered(entry);
+    paintSettingsItem(entry.item, onAccounts && entry.id === account, settingsState(entry.id), entry.name);
+  }
+  byId('settings-accounts').hidden = !column && !onAccounts;
+  const pages = onAccounts ? [account] : settingsTabs.find(tab => tab.id === settingsTab).pages;
+  for (const page of settingsTabs.flatMap(tab => tab.pages)) byId('settings-' + page).hidden = !pages.includes(page);
+  if (pages.join() !== settingsShown) byId('settings-detail').scrollTop = 0;
+  settingsShown = pages.join();
 }
 
-function settingsCard(page) {
-  return byId({ chat: 'chat-card', flow: 'flow-card', antigravity: 'antigravity-card' }[page]);
+// Tabs on top in a narrow panel, at the left in a wide one. Two limits, so that it does not flicker while the
+// panel is dragged around one. Only the accounts change place: the open page keeps its fields and its scroll.
+function layoutSettings() {
+  const body = byId('settings-body');
+  const width = document.body.getBoundingClientRect().width;
+  if (!width) return;
+  const layout = body.getAttribute('data-layout');
+  const next = width >= (layout === 'column' ? 420 : 440) ? 'column' : 'row';
+  if (next === layout) return;
+  body.setAttribute('data-layout', next);
+  if (next === 'column') byId('settings-tabs').insertBefore(byId('settings-accounts'), settingsTabs[1].item.node);
+  else byId('settings-nav').appendChild(byId('settings-accounts'));
+  syncSettings();
 }
 
-function openSettingsPage(page) {
-  settingsPage = settingsPages[page] ? page : null;
-  byId('settings-home').hidden = Boolean(settingsPage);
-  for (const node of document.querySelectorAll('.settings-page')) node.hidden = node.dataset.page !== settingsPage;
-  byId('settings-title').textContent = settingsPage ? settingsPages[settingsPage] : 'Cài đặt';
-  byId('settings-back').title = settingsPage ? 'Về danh sách Cài đặt (Esc)' : 'Đóng Cài đặt (Esc)';
-  byId('form-scroll').scrollTop = 0;
-  renderSettingsHome();
+function openSettings(tab, account) {
+  settingsTab = tab;
+  if (account) settingsAccount = account;
+  localStorage.setItem(settingsTabKey, tab);
+  syncSettings();
 }
 
-// page: open straight at that page; true opens the list.
+// page: open straight at that entry; without it, at the tab used last.
 function showSettings(open, page = null) {
   const wasOpen = !byId('settings-view').hidden;
   open = Boolean(open);
   byId('main-view').hidden = open;
   byId('settings-view').hidden = !open;
-  document.body.classList.toggle('settings-open', open);
+  document.body.setAttribute('class', open ? 'settings-open' : '');
+  clearInterval(settingsTimer);
   byId('settings-toggle').setAttribute('aria-pressed', String(open));
   if (open && !wasOpen) {
     renderAccount();
@@ -4017,33 +4052,41 @@ function showSettings(open, page = null) {
     if (!codexInfo) loadCodexInfo(false).then(() => { if (!appUpdateInfo) loadAppInfo(false); });
     else if (!appUpdateInfo) loadAppInfo(false);
   }
-  if (open) openSettingsPage(page);
-  else byId('form-scroll').scrollTop = 0;
+  if (!open) {
+    byId('form-scroll').scrollTop = 0;
+    return;
+  }
+  if (!wasOpen) settingsAccount = null;
+  layoutSettings();
+  settingsTimer = setInterval(layoutSettings, 300); // in case UXP does not report a resize of the panel
+  const tab = settingsTabs.find(item => item.pages.includes(page));
+  openSettings(tab?.id ?? settingsTab, tab?.id === 'accounts' ? page : undefined);
 }
 
-// Every card that changes refreshes the list's states too.
+// Every card that changes refreshes the marks too, and so does the state in the header.
 renderAccount = afterRender(renderAccount);
 renderCodex = afterRender(renderCodex);
 renderVersion = afterRender(renderVersion);
 renderFlow = afterRender(renderFlow);
 renderChatWeb = afterRender(renderChatWeb);
 renderAntigravity = afterRender(renderAntigravity);
+updateHeader = afterRender(updateHeader);
 function afterRender(render) {
   return (...args) => {
     const result = render(...args);
-    renderSettingsHome();
+    syncSettings();
     return result;
   };
 }
 
 byId('settings-toggle').addEventListener('click', () => showSettings(byId('settings-view').hidden));
-byId('settings-back').addEventListener('click', () => (settingsPage ? openSettingsPage(null) : showSettings(false)));
-byId('settings-alert').addEventListener('click', () => openSettingsPage(byId('settings-alert').dataset.page));
+byId('settings-back').addEventListener('click', () => showSettings(false));
+window.addEventListener('resize', () => { if (!byId('settings-view').hidden) layoutSettings(); });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || byId('settings-view').hidden) return;
-  if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return; // Esc there belongs to the field
-  if (settingsPage) openSettingsPage(null);
-  else showSettings(false);
+  // Esc belongs to a field, an open menu or a dialog first.
+  if (/^(INPUT|TEXTAREA|SP-DROPDOWN|SP-MENU|SP-MENU-ITEM)$/.test(event.target?.tagName ?? '') || event.target?.closest?.('dialog')) return;
+  showSettings(false);
 });
 byId('status-more').addEventListener('click', () => {
   const details = byId('status-details');

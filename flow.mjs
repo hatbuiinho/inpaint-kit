@@ -296,7 +296,7 @@ async function readyScreen(page, job, startNew) {
 // something is not as expected, each time from further back: same tab, new tab, then a new tab of a
 // fixed size with a new project. `work` does the rest up to that click.
 async function prepare(job, work) {
-  if (!await hasLibrary()) throw setupError('Chưa thiết lập Google Flow. Mở Cài đặt → Google Flow → Đăng nhập.');
+  if (!await hasLibrary()) throw setupError('Chưa thiết lập Google Flow. Mở Cài đặt → Tài khoản → Flow → Đăng nhập.');
   const tries = 4;
   for (let attempt = 0; ; attempt++) {
     let page;
