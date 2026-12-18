@@ -9,9 +9,12 @@
 // inside of the selection where the new content lives.
 
 const { chamferDistances, softenEdges, NONZERO } = require('./edge-blend.js');
+const { measureSharpness, applySharpness } = require('./sharpness.js');
 
 const edgeGap = 2; // analysis pixels ignored next to the mask edge
 const minSamples = 400;
+// Sharpness is compared mostly this close to the edit, as a share of the crop side.
+const nearShare = 0.08;
 // The model answers at ~1024 px, so measuring drift at this size loses nothing
 // and keeps every per-pixel pass at full resolution down to one.
 const analysisSide = 768;
@@ -962,17 +965,17 @@ function compose(width, height, source, rc, coverage, { transform, luts, field, 
  * @param {{data: Uint8Array, components: number}} input.rendered  model result, crop-aligned
  * @param {{data: Uint8Array, components: number}|null} input.original  original crop pixels
  * @param {Uint8Array} input.coverage  selection mask for the crop (modified when soften > 0)
- * @param {{align?: boolean, colorMatch?: boolean, grain?: boolean, soften?: number}} input.options
+ * @param {{align?: boolean, colorMatch?: boolean, grain?: boolean, sharpness?: boolean, soften?: number}} input.options
  * @returns {{rgba: Uint8ClampedArray, report: object}}
  */
 function harmonize({ width, height, rendered, original, coverage, options = {} }) {
   const report = { timings: {} };
   const rc = rendered.components;
-  const source = rendered.data;
+  let source = rendered.data;
   const plan = { transform: null, luts: null, field: null, fieldScale: 1, grain: 0 };
   let started = Date.now();
   const lap = name => { const now = Date.now(); report.timings[name] = now - started; started = now; };
-  if (original && (options.align || options.colorMatch || options.grain)) {
+  if (original && (options.align || options.colorMatch || options.grain || options.sharpness)) {
     const oc = original.components;
     const factor = Math.max(1, Math.ceil(Math.max(width, height) / analysisSide));
     const aw = Math.ceil(width / factor);
@@ -1040,9 +1043,32 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
         }
         lap('color');
       }
+      const target = options.grain || options.sharpness ? noiseSigma(original.data, oc, width, height, positions) : 0;
+      let current = options.grain || options.sharpness ? noiseSigma(source, rc, width, height, positions) : 0;
+      if (options.sharpness && !report.misaligned) {
+        const { columns, rows } = plan;
+        // Parts of a picture differ in sharpness: what lies next to the edit counts most. When only
+        // plain color lies there, everything outside the selection counts the same.
+        const radius = nearShare * Math.max(aw, ah);
+        const away = chamferDistances(aw, ah, lowCoverage, NONZERO, Math.ceil(radius * 4));
+        const closeness = Float32Array.from({ length: 12 * Math.ceil(radius * 4) + 8 }, (_, step) => Math.exp(-step / 3 / radius));
+        const weigh = near => (x, y) => {
+          const cell = Math.floor(y / factor) * aw + Math.floor(x / factor);
+          if (usable[cell] !== 1 || (columns && (x < columns[0] || x >= columns[1] || y < rows[0] || y >= rows[1]))) return 0;
+          return near ? closeness[away[cell]] : 1;
+        };
+        const compare = near => measureSharpness({
+          width, height, rendered, original, weight: weigh(near), noise: { original: target, rendered: current },
+        });
+        const found = compare(true) ?? compare(false);
+        if (found?.gains) {
+          source = applySharpness({ width, height, data: source, components: rc }, found.gains);
+          report.sharpness = found;
+          current = noiseSigma(source, rc, width, height, positions);
+        }
+        lap('sharpness');
+      }
       if (options.grain) {
-        const target = noiseSigma(original.data, oc, width, height, positions);
-        const current = noiseSigma(source, rc, width, height, positions);
         const amount = Math.min(12, Math.sqrt(Math.max(0, target * target - current * current)));
         if (amount >= 0.7) plan.grain = report.grain = amount;
         lap('grain');
@@ -1098,6 +1124,10 @@ function describeReport(report) {
   }
   if (report.before != null && report.after != null && (report.colorMatched || report.alignment)) {
     parts.push('lệch nền ' + report.before.toFixed(1) + ' → ' + report.after.toFixed(1));
+  }
+  if (report.sharpness) {
+    const { before, after } = report.sharpness;
+    parts.push('độ nét nền ' + Math.round(before * 100) + '% → ' + Math.round(after * 100) + '% so với ảnh gốc');
   }
   if (report.grain) parts.push('thêm grain ' + report.grain.toFixed(1));
   if (report.missing > 0.005) {

@@ -43,6 +43,12 @@ const aspectRatios = [null, [1, 1], [2, 3], [3, 2]];
 const referenceLimit = 4;
 const cropContextLimit = 4096;
 const modelInputSide = 1024;
+// How large a square picture each model returns, in pixels. Only Flow at 2K draws finer lines
+// when it is also sent a larger picture; Codex answers at the same size whatever it gets.
+const answerSides = { codex: 1254, chatgpt: 1254, antigravity: 1024, flow: 1024 };
+const largeSide = 2048;
+const narrowContext = 0.2; // the least surroundings a result can still be matched to
+const softEnlargement = 1.5; // above this an edit stays visibly softer than the photo
 const paddingRim = 6; // model pixels between the picture and its padding bars
 
 function errorMessage(error) {
@@ -280,11 +286,42 @@ function selectionWarning(doc, bounds) {
   return '';
 }
 
+function modelSides(provider = currentProvider()) {
+  return provider === 'flow' && flowSize === '2k' ? { input: largeSide, answer: largeSide }
+    : { input: modelInputSide, answer: answerSides[provider] };
+}
+
+// Side of the square around a selection. Surroundings beyond what the model can answer in full
+// detail would only make the edit softer, so they are given up first, down to a narrow rim.
+function cropSide(doc, extent, context, answerSide) {
+  const rim = Math.max(32, Math.ceil(extent * 0.04));
+  const around = share => extent + Math.max(32, Math.ceil(extent * share));
+  const asked = Math.min(around(context), cropContextLimit);
+  const sharp = Math.min(asked, Math.max(answerSide, Math.min(around(narrowContext), cropContextLimit)));
+  const contextSide = Math.max(extent + rim, sharp);
+  // A crop larger than the canvas needs padding bars, which the model tends to
+  // fill by re-framing the image. Give up some context to stay square instead,
+  // as long as at least the narrowest context setting (20%) is left.
+  const canvasSide = Math.min(doc.width, doc.height);
+  return canvasSide >= extent * 1.2 ? Math.min(Math.max(extent, contextSide), canvasSide)
+    : Math.min(Math.max(doc.width, doc.height), Math.max(extent, contextSide));
+}
+
+const times = value => value.toFixed(1).replace('.', ',') + '×';
+
+function enlargementNote(doc, { width, height }) {
+  const grow = 2 * Math.max(0, Number(byId('mask-amount').value));
+  const { answer } = modelSides();
+  const enlarged = cropSide(doc, Math.ceil(Math.max(width, height)) + grow, narrowContext, answer) / answer;
+  return enlarged >= softEnlargement ? enlarged : 0;
+}
+
 function refreshSelectionSize() {
   if (!editMode || busy) return;
   let label = 'Chưa có ảnh đang mở';
   let name = 'Chưa mở ảnh';
   let warning = '';
+  let advice = '';
   try {
     if (app.documents.length) {
       const doc = app.activeDocument;
@@ -295,6 +332,12 @@ function refreshSelectionSize() {
         const { width, height } = selectionSize(bounds);
         warning = selectionWarning(doc, bounds);
         label = width + ' × ' + height + ' px' + (warning ? ' · ' + warning : '');
+        const enlarged = warning ? 0 : enlargementNote(doc, { width, height });
+        if (enlarged) {
+          label += ' · phóng ' + times(enlarged) + ', sẽ mềm';
+          advice = 'Vùng này lớn hơn ảnh model trả về nên phải phóng ' + times(enlarged) + ' khi ghép. Khoanh vùng nhỏ hơn' +
+            (modelSides().answer < largeSide ? ' hoặc chọn Flow 2K' : '') + ' để nét hơn.';
+        }
       }
     }
   } catch {
@@ -304,6 +347,7 @@ function refreshSelectionSize() {
   const message = (compact ? '' : 'Vùng chọn: ') + label;
   if (size.textContent !== message) size.textContent = message;
   size.setAttribute('data-warning', String(Boolean(warning)));
+  if ((size.getAttribute('title') ?? '') !== advice) size.setAttribute('title', advice);
   const title = byId('document-name');
   if (title.textContent !== name) {
     title.textContent = name;
@@ -379,7 +423,7 @@ async function readPixels(options, maxSide) {
 
 // Photoshop trims empty margins, so the pixels are placed back in the exact crop
 // before generating the JPEG. transparency stays undefined for a fully opaque crop.
-async function encodeCrop(pixels, crop) {
+async function encodeCrop(pixels, crop, inputSide) {
   const { left, top, right, bottom } = pixels.sourceBounds;
   const { width, height, components } = pixels.imageData;
   if (pixels.level || width !== right - left || height !== bottom - top ||
@@ -389,7 +433,7 @@ async function encodeCrop(pixels, crop) {
   }
   const cropWidth = crop.right - crop.left;
   const cropHeight = crop.bottom - crop.top;
-  const scale = Math.min(1, modelInputSide / Math.max(cropWidth, cropHeight));
+  const scale = Math.min(1, inputSide / Math.max(cropWidth, cropHeight));
   const outWidth = Math.max(1, Math.round(cropWidth * scale));
   const outHeight = Math.max(1, Math.round(cropHeight * scale));
   const source = await pixels.imageData.getData({ chunky: true });
@@ -438,7 +482,7 @@ async function encodeCrop(pixels, crop) {
   }
 }
 
-async function captureSelection({ withGuide, context, maskAmount, keepSelection = true }) {
+async function captureSelection({ withGuide, context, maskAmount, keepSelection = true, sides = modelSides('codex') }) {
   return core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở ảnh cần sửa trong Photoshop.');
     const doc = app.activeDocument;
@@ -464,14 +508,7 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     // Limit extra context, not the selection itself. Keep this geometry in
     // document pixels so the generated edit can be aligned to the original mask.
     // Even a huge selection keeps a rim of surroundings to line the result up with.
-    const contextSide = Math.max(extent + Math.max(32, Math.ceil(extent * 0.04)),
-      Math.min(extent + Math.max(32, Math.ceil(extent * context)), cropContextLimit));
-    // A crop larger than the canvas needs padding bars, which the model tends to
-    // fill by re-framing the image. Give up some context to stay square instead,
-    // as long as at least the narrowest context setting (20%) is left.
-    const canvasSide = Math.min(doc.width, doc.height);
-    const side = canvasSide >= extent * 1.2 ? Math.min(Math.max(extent, contextSide), canvasSide)
-      : Math.min(Math.max(doc.width, doc.height), Math.max(extent, contextSide));
+    const side = cropSide(doc, extent, context, sides.answer);
     const cropWidth = Math.min(side, doc.width);
     const cropHeight = Math.min(side, doc.height);
     const [left, right] = cropAxis(bounds.left, bounds.right, cropWidth, doc.width);
@@ -490,7 +527,7 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     let square;
     let transparency;
     try {
-      ({ square, transparency } = await encodeCrop(pixels, crop));
+      ({ square, transparency } = await encodeCrop(pixels, crop, sides.input));
     } finally {
       pixels.imageData.dispose();
     }
@@ -498,7 +535,7 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
     const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
     const selection = {
       id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage, transparency,
-      selectionWidth: width, selectionHeight: height, bounds,
+      selectionWidth: width, selectionHeight: height, bounds, usedContext: side / extent - 1,
     };
     if (withGuide || transparency) selection.guide = await encodeSelectionGuide(selection);
     if (keepSelection) await saveSelectionChannel(doc);
@@ -733,6 +770,7 @@ async function importImage(bytes, selection, generation) {
       const result = await app.open(file);
       try {
         if (result.width !== result.height) throw new Error('Ảnh trả về không vuông; không ghép để tránh làm méo ảnh.');
+        const enlarged = selection.side / result.width;
         if (result.width !== selection.side) await result.resizeImage(selection.side, selection.side);
         lap('open');
         const { crop, square, side } = selection;
@@ -753,7 +791,7 @@ async function importImage(bytes, selection, generation) {
           }
           const coverage = selection.coverage.slice();
           const options = selection.blend;
-          const original = options.align || options.colorMatch || options.grain
+          const original = options.align || options.colorMatch || options.grain || options.sharpness
             ? selection.original ?? await readOriginalCrop(selection) : null;
           lap('read');
           let report;
@@ -764,7 +802,8 @@ async function importImage(bytes, selection, generation) {
               coverage[index] = Math.max(coverage[index], floor);
             }
           }
-          summary = colorMatch.describeReport(report);
+          summary = [enlarged >= 1.15 ? 'phóng ' + times(enlarged) + (enlarged >= softEnlargement ? ' nên còn mềm hơn ảnh gốc' : '') : '',
+            colorMatch.describeReport(report)].filter(Boolean).join(' · ');
           misaligned = Boolean(report.misaligned);
           Object.assign(timings, report.timings);
           mark = Date.now();
@@ -817,7 +856,7 @@ async function run(action) {
   if (busy) return;
   busy = true;
   const buttons = ['connect', 'edit', 'generate', 'submit', 'preview-send', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
-    'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
+    'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'sharpness-match', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
     'cmyk-profile', 'cmyk-intent', 'swap-action', 'fill-action', 'recent-toggle', 'provider-toggle', 'variant-toggle'].map(byId)
@@ -963,7 +1002,7 @@ async function buildEditRequest({ instruction, fill, swap, context, maskAmount, 
   const shadowWanted = byId('cast-shadow').checked;
   let selection;
   try {
-    selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection });
+    selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection, sides: modelSides() });
   } catch (error) {
     throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
   }
@@ -989,6 +1028,7 @@ async function buildEditRequest({ instruction, fill, swap, context, maskAmount, 
   selection.blend = {
     colorMatch: opaque && byId('color-match').checked,
     align: opaque && byId('align-result').checked,
+    sharpness: opaque && byId('sharpness-match').checked,
     grain: opaque && byId('grain-match').checked,
     soften: softenEdges
       ? Math.min(24, Math.floor(Math.min(selection.selectionWidth, selection.selectionHeight) * 0.035)) : 0,
@@ -1083,7 +1123,7 @@ async function keepOriginal(selection) {
   const { crop, blend } = selection;
   const size = (crop.right - crop.left) * (crop.bottom - crop.top) * 4;
   makeRoom(size);
-  if (!blend.align && !blend.colorMatch && !blend.grain) return;
+  if (!blend.align && !blend.colorMatch && !blend.grain && !blend.sharpness) return;
   if (heldBytes() + size > originalsLimit) return;
   selection.original = await core.executeAsModal(() => readOriginalCrop(selection), { commandName: 'InpaintKit: Đọc ảnh gốc' });
 }
@@ -1129,7 +1169,7 @@ async function createImage(edit) {
     task.documentName = Array.from(app.documents).find(doc => doc.id === request.selection.id)?.name ?? '';
     const { crop } = request.selection;
     task.note = 'Vùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' +
-      Math.round(context * 100) + '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px';
+      Math.round(Math.min(context, request.selection.usedContext) * 100) + '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px';
     payload = request.payload;
     const overlaps = ({ bounds: a }, { bounds: b }) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     if (tasks.some(other => taskActive(other) && other.selection?.id === task.selection.id && overlaps(other.selection, task.selection))) {
@@ -3938,7 +3978,8 @@ byId('send-preview-close').addEventListener('click', closeSendPreview);
 byId('submit').addEventListener('click', () => run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode)));
 for (const [id, key, fallback] of [
   ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
-  ['align-result', 'ttpq.align', true], ['grain-match', 'ttpq.grain', true], ['cast-shadow', 'ttpq.shadow', false],
+  ['align-result', 'ttpq.align', true], ['sharpness-match', 'ttpq.sharpness', true],
+  ['grain-match', 'ttpq.grain', true], ['cast-shadow', 'ttpq.shadow', false],
   ['selection-guide', 'ttpq.selection-guide', true],
 ]) {
   const saved = savedSettings.get(key);

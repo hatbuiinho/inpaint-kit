@@ -1,7 +1,11 @@
 # Thay đổi
 
 ## 0.12.4
+- **Khớp độ nét** (mặc định bật): phần sửa không còn mềm hơn hẳn hình xung quanh. Panel so độ nét của nền ở ảnh gốc và ảnh trả về, ưu tiên phần sát vùng chọn, rồi làm nét hoặc làm mềm phần sửa cho gần bằng, không tạo viền sáng.
+- Vùng chọn lớn được vẽ nét hơn: ngữ cảnh tự giảm khi vùng cắt lớn hơn ảnh model trả về, và Flow 2K nhận ảnh gốc đến 2048 px thay vì 1024 px.
+- Dòng cỡ vùng chọn báo trước khi kết quả phải phóng to nhiều ("phóng 2,4×, sẽ mềm"); Chi tiết của tác vụ ghi mức phóng thật.
 - Cài đặt không còn mất khi cập nhật, cài lại plugin hoặc lên phiên bản Photoshop mới: panel giữ một bản sao trong `~/TTPQ AI Studio Connection/settings.json` và tự khôi phục khi kho của Photoshop bị trống. Gồm model, mức, tùy chọn sửa vùng chọn, Style Preset, Prompt gần đây và thư mục nhân vật.
+- Cập nhật từ bản cũ hơn cũng không mất: khi khởi động và trước khi cài plugin, Connector tự đọc cài đặt trong kho của Photoshop (chỉ đọc) để lập bản sao đầu tiên.
 - Windows: trước khi gỡ plugin cũ để cài bản mới, Connector và bộ cài chép kho cài đặt của Photoshop, rồi đặt lại nếu bị mất.
 - Nhớ thêm Style Preset đang chọn, tỉ lệ ảnh, nơi đặt kết quả và "Gửi bản đồ vùng chọn"; trước đây mỗi lần mở lại Photoshop là về mặc định.
 

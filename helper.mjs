@@ -19,7 +19,7 @@ import { chatAllow, chatConnect, chatImage, chatInfo, chatLogin } from './chatgp
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
 await mkdir(root, { recursive: true, mode: 0o700 });
 const bridge = await mkdtemp(join(root, 'session-'));
-const maxBody = 8 * 1024 * 1024;
+const maxBody = 20 * 1024 * 1024; // a 2048 px crop and its map
 const maxPromptLength = 12_000;
 const maxReferences = 4;
 const maxReferenceBytes = 8 * 1024 * 1024;

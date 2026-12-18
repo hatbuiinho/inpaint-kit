@@ -1,7 +1,7 @@
 // Plugin + Connector updates from GitHub Releases, run by the Connector (the panel cannot
 // start programs). A release carries release.json plus one installer ZIP per platform.
 import { createHash } from 'node:crypto';
-import { access, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osRelease, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -9,6 +9,7 @@ import {
   appDir, installInfo, isVersion, logPath, nodeSatisfies, productVersion, readCodexConfig, releaseRepo, root,
 } from './connector-config.mjs';
 import { findPhotoshop, notify, openPhotoshop, photoshopApp, processAlive, quitPhotoshop, run } from './photoshop.mjs';
+import { keepPluginStorage, rescueSettings } from './plugin-storage.mjs';
 
 const releaseJsonUrl = `https://github.com/${releaseRepo}/releases/latest/download/release.json`;
 const releasesPage = `https://github.com/${releaseRepo}/releases`;
@@ -206,30 +207,6 @@ async function tidyRegistrations(version) {
     .catch(error => console.log('[TTPQ] Không gỡ được đăng ký plugin cũ: ' + error.message));
 }
 
-// Removing the plugin can also empty the store where Photoshop keeps its settings. Photoshop is
-// closed here, so the store is copied first and put back if it is gone afterwards. The copy stays.
-export async function keepPluginStorage(storage = join(process.env.APPDATA || '', 'Adobe', 'UXP', 'PluginsStorage', 'PHSP'),
-  copies = join(appDir, 'plugin-storage')) {
-  const inUse = async folder => (await readdir(join(folder, 'LocalStorage')).catch(() => [])).some(name => /\.(ldb|log|sst)$/.test(name));
-  const kept = [];
-  for (const version of await readdir(storage).catch(() => [])) {
-    const folder = join(storage, version, 'External', pluginId);
-    if (!await inUse(folder)) continue;
-    const copy = join(copies, version);
-    await rm(copy, { recursive: true, force: true });
-    await cp(folder, copy, { recursive: true });
-    kept.push({ folder, copy });
-  }
-  return async () => {
-    for (const { folder, copy } of kept) {
-      if (await inUse(folder)) continue;
-      await rm(folder, { recursive: true, force: true });
-      await cp(copy, folder, { recursive: true });
-      console.log('[TTPQ] Đã đặt lại cài đặt của plugin sau khi cài.');
-    }
-  };
-}
-
 // Install the plugin through Adobe's installer and check the version it reports. When that
 // fails, leave the .ccx in Downloads so the user can double-click it.
 // Windows: Creative Cloud refuses some Photoshop installs ("Compatible app required"), so the
@@ -310,6 +287,7 @@ export const system = { findPhotoshop, notify, openPhotoshop, photoshopApp, proc
 let watcher = null;
 let checking = false;
 let installing = false;
+let settingsSaved = false;
 
 // Not being able to tell counts as running: installing is then postponed, never lost.
 async function currentPhotoshop() {
@@ -347,12 +325,19 @@ async function installEarly(version, signal) {
   }
 }
 
+// Never worth failing an install over.
+async function saveSettings() {
+  if (system.install) return; // tests
+  await rescueSettings().catch(error => console.log('[TTPQ] Không lưu được bản sao cài đặt: ' + error.message));
+}
+
 // Photoshop is closed: install (or check the early install) and record the outcome.
 async function finishInstall(state, signal) {
   const { version } = state;
   installing = true;
   try {
     await writePluginState({ ...state, state: 'installing' });
+    await saveSettings(); // Photoshop has just closed: the last values
     const ready = state.early && await verified(version);
     if (ready) await tidyRegistrations(version);
     const result = ready ? { pluginInstalled: true, manualCcx: null } : await installCcx(ccxCopy, version, signal);
@@ -486,6 +471,10 @@ export async function photoshopRestart() {
 
 export async function pluginState() {
   let state = await readPluginState();
+  if (!settingsSaved) {
+    settingsSaved = true; // once, when the Connector starts
+    await saveSettings();
+  }
   if (state?.state === 'installing' && !installing) { // the Connector stopped halfway
     state = { state: 'waiting', version: state.version, early: state.early };
     await writePluginState(state);
