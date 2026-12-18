@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { withCodex, newThread, requireChatGPT, listImageWorkflowModels } from './codex.mjs';
 import {
   appDir, codexExecArgs, codexPackage, installInfo, isVersion, nodeSatisfies, npmCli, productVersion, readCodexConfig,
@@ -121,16 +121,21 @@ async function prepareImage(payload, directory, workspace) {
   return { prompt, source, guide, references };
 }
 
+// The log goes into the diagnostics the user may send, so no account or home folder name.
+const logText = text => String(text).split('\n')[0].replaceAll(homedir(), '~').replace(/[^\s@]+@[^\s@]+/g, '…').slice(0, 300);
+
 async function handle(directory, signal) {
   let workspace;
   let reply;
   let provider;
+  let type;
   try {
     const requestFile = join(directory, 'request.json');
     const info = await lstat(requestFile);
     if (!info.isFile() || info.size > maxBody) throw new Error('Yêu cầu không hợp lệ hoặc ảnh quá lớn.');
     const payload = JSON.parse(await readFile(requestFile, 'utf8'));
     provider = payload?.provider;
+    type = payload?.type;
     job: {
     const status = payload?.type === 'status';
     if (accountJobs.has(payload?.type)) {
@@ -187,6 +192,8 @@ async function handle(directory, signal) {
       const { prompt, source, guide, references } = await prepareImage(payload, directory, workspace);
       const draw = { antigravity: antigravityImage, flow: flowImage, chatgpt: chatImage }[payload.provider];
       if (payload.provider !== 'antigravity') usingChrome.add(directory);
+      let waiting = null;
+      let marking = Promise.resolve();
       const result = await draw({
         ...(flow ? {
           size: payload.size === '1k' ? '1k' : '2k', thinking: payload.thinking === 'low' ? 'Low' : 'Medium',
@@ -196,6 +203,15 @@ async function handle(directory, signal) {
         workspace, prompt, images: [source, guide, ...references].filter(Boolean), ratio: payload.aspectRatio ?? [1, 1], signal,
         onStarted: () => { void writeFile(join(directory, 'submitted'), '').catch(() => {}); },
         onSlow: () => { void writeFile(join(directory, 'slow'), '').catch(() => {}); },
+        // What the job is waiting for the user to do, for the panel to show; null once it goes on.
+        onWait: kind => {
+          marking = marking.then(async () => {
+            if (waiting) await rm(join(directory, waiting), { force: true });
+            waiting = kind ? 'wait-' + kind : null;
+            if (waiting) await writeFile(join(directory, waiting), '');
+          }).catch(() => {});
+        },
+        onRetry: attempt => { void writeFile(join(directory, 'retry-' + attempt), '').catch(() => {}); },
       });
       signal.throwIfAborted();
       await writeFile(join(directory, 'delivering'), '');
@@ -256,7 +272,10 @@ async function handle(directory, signal) {
   await rename(pending, join(directory, 'response.json'));
   if (restart) restartConnector();
   if (reply.image) console.log('[TTPQ] Đã gửi PNG cho Photoshop.');
-  else if (reply.error) console.log('[TTPQ] Tác vụ không hoàn tất. Xem chi tiết trong panel.');
+  else if (signal.aborted) console.log('[TTPQ] Đã hủy tác vụ.');
+  else if (reply.error) {
+    console.log('[TTPQ] Tác vụ không hoàn tất (' + [type, provider].filter(value => /^[a-z-]{1,24}$/.test(value)).join(' · ') + '): ' + logText(reply.error));
+  }
   else if ('auth' in reply) console.log('[TTPQ] Trạng thái kết nối: ' + (reply.auth ?? 'chưa đăng nhập'));
 }
 
@@ -554,6 +573,8 @@ async function shutdown() {
   await Promise.all([...running.values()].map(job => job.done));
   await heartbeatTask;
   await rm(bridge, { recursive: true, force: true }).catch(console.error);
+  // So would a connection that Chrome is still asking the user about.
+  setTimeout(() => process.exit(), 2000).unref();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

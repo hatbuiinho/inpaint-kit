@@ -1,5 +1,16 @@
 # Thay đổi
 
+## 0.12.1
+- Cài đặt gọn như trên điện thoại: một danh sách ngắn có trạng thái từng mục (tài khoản, model, sửa vùng chọn, preset, profile, phiên bản), bấm vào thì mở trang riêng; ← hoặc Esc để quay lại. Mục cần bạn xử lý hiện ở đầu danh sách. Khi ở Cài đặt, ô mô tả và danh sách tác vụ được ẩn để có thêm chỗ; tác vụ vẫn chạy và dòng trạng thái vẫn hiện.
+- Sửa lỗi nút ✨ Viết rõ và ＋ Thay ai? phải bấm 2 lần khi đang gõ mô tả.
+- Mức của model (effort của Codex, mức trả lời của ChatGPT, cỡ ảnh của Flow) chuyển từ Cài đặt ra màn hình chính, thành nút cạnh thời gian ước tính. Mỗi model nhớ mức riêng.
+- Flow: sửa lỗi "không thấy nút New project" khi cửa sổ Chrome rộng. Ở cửa sổ rộng, Flow giấu nút này trong tab Projects và mở sẵn chế độ Agent không có phần cài đặt ảnh; Connector giờ tự chuyển về đúng chỗ.
+- Flow: mỗi tác vụ bắt đầu bằng việc đưa trang về màn sẵn sàng, trong một tab riêng của TTPQ. Trước khi tạo ảnh mà có gì không đúng thì tự làm lại tối đa 3 lần, chưa tốn lượt nào. Ngay trước khi tạo, cài đặt, mô tả, ảnh đính kèm và số credit được kiểm tra lại.
+- Flow: khi cần bạn bấm Allow, xác minh hoặc xác nhận quyền dùng ảnh, tác vụ hiện "⏸ Chờ bạn…" rồi tự chạy tiếp, không còn báo lỗi ngay.
+- Flow: đóng tab hoặc chuyển trang sau khi đã bấm tạo thì Connector mở lại dự án để lấy ảnh, không tạo lần nữa.
+- Flow: sửa lỗi có thể nhận nhầm ảnh cũ trong dự án làm kết quả.
+- Nhật ký Connector ghi lý do khi tác vụ lỗi.
+
 ## 0.12.0
 - Thêm nút ✨ Viết rõ ở ô mô tả và trong form ✎: Codex xem vùng chọn cùng ảnh tham chiếu rồi viết ý ngắn của bạn thành mô tả rõ ràng để bạn xem trước khi tạo ảnh. Có ↩ Câu gốc để quay lại, và ghi chú khi ý chưa rõ hoặc vật được nhắc không có trong ảnh.
 - Danh sách tác vụ gọn lại thành hàng ô nhỏ xếp ngang, chỉ tác vụ đang chọn mới hiện nội dung và nút. Tác vụ lỗi tự hiện ra.

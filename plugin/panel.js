@@ -24,8 +24,6 @@ let presetChoices = [];
 let models = [];
 let modelId = '';
 let effort = '';
-let effortChoices = [];
-let effortButtons = [];
 let references = [];
 let characterProfiles = [];
 let referenceButtons = [];
@@ -121,9 +119,17 @@ async function sendJob(payload, session, hooks) {
       cancelRequested = false;
       byId('cancel').disabled = false;
     }
-    const deadline = Date.now() + (callDeadlines[payload.type] ?? 360_000);
+    const patience = callDeadlines[payload.type] ?? 360_000;
+    let deadline = Date.now() + patience;
+    let progress = '';
     while (Date.now() < deadline) {
       const files = await job.getEntries();
+      // Each new stage gets the full time, and the Connector itself limits how long it waits for the user.
+      const seen = files.map(file => file.name).sort().join();
+      if (payload.type === 'image' && seen !== progress) {
+        progress = seen;
+        deadline = Date.now() + (seen.includes('wait-') ? Math.max(patience, 12 * 60_000) : patience);
+      }
       const response = files.find(file => file.name === 'response.json');
       if (response) {
         completed = true;
@@ -857,12 +863,12 @@ function errorAction(error) {
   if (error?.needsFlowLogin) {
     if (flow) flow.signedIn = false;
     updateHeader();
-    return { text, action: { label: 'Thiết lập Flow', onClick: () => showSettings(true) } };
+    return { text, action: { label: 'Thiết lập Flow', onClick: () => showSettings(true, 'flow') } };
   }
   if (error?.needsChatLogin) {
     if (chatWeb) chatWeb.signedIn = false;
     updateHeader();
-    return { text, action: { label: 'Thiết lập ChatGPT', onClick: () => showSettings(true) } };
+    return { text, action: { label: 'Thiết lập ChatGPT', onClick: () => showSettings(true, 'chat') } };
   }
   if (error?.connectorMissing) {
     return { text, action: bridge ? { label: 'Mở Connector', onClick: openConnector } : { label: 'Kết nối', onClick: chooseConnectionFolder } };
@@ -1348,10 +1354,19 @@ function pumpTasks() {
   renderTasks();
 }
 
+// What a task is waiting for the user to do in TTPQ's Chrome window. It goes on by itself afterwards.
+const userSteps = {
+  allow: '⏸ Chờ bạn bấm Allow trong cửa sổ Chrome của TTPQ',
+  verify: '⏸ Chờ bạn xác minh trong cửa sổ Chrome của TTPQ',
+  rights: '⏸ Chờ bạn xác nhận quyền dùng ảnh trong cửa sổ Chrome của TTPQ',
+  project: '⏸ Chờ bạn mở một dự án mới trong cửa sổ Flow',
+  question: '⏸ Chờ bạn trả lời Flow trong cửa sổ Chrome của TTPQ',
+};
+
 async function runUnits(task, units) {
   const now = Date.now();
   task.startedAt ??= now;
-  for (const unit of units) Object.assign(unit, { startedAt: now, stage: 'Đang gửi yêu cầu…', error: undefined });
+  for (const unit of units) Object.assign(unit, { startedAt: now, stage: 'Đang gửi yêu cầu…', waiting: false, error: undefined });
   // Units of one run are only ever cancelled together.
   const [lead] = units;
   try {
@@ -1363,11 +1378,16 @@ async function runUnits(task, units) {
       },
       onPoll(names) {
         if (lead.cancelled) return;
-        const stage = names.has('delivering') ? 'Đang nhận ảnh…'
+        const wait = [...names].find(name => name.startsWith('wait-'));
+        const retries = [...names].filter(name => name.startsWith('retry-')).length;
+        const stage = wait ? userSteps[wait.slice(5)] ?? userSteps.question
+          : names.has('delivering') ? 'Đang nhận ảnh…'
           : names.has('submitted') ? task.providerLabel + (names.has('slow') ? ' đang vẽ… (không ở Instant nên chậm hơn)' : ' đang vẽ…')
-          : names.has('connecting') ? ({ antigravity: 'Đang kết nối Antigravity…', flow: 'Đang chuẩn bị trong cửa sổ Flow…', chatgpt: 'Đang gửi ảnh vào ChatGPT…' }[task.provider] ?? 'Đang kết nối Codex…')
+          : names.has('connecting') ? ({ antigravity: 'Đang kết nối Antigravity…', flow: retries ? 'Flow chưa sẵn sàng, đang tự thử lại lần ' + retries + '…' : 'Đang đưa Flow về màn sẵn sàng…', chatgpt: 'Đang gửi ảnh vào ChatGPT…' }[task.provider] ?? 'Đang kết nối Codex…')
           : 'Đang chờ Connector…';
-        for (const unit of units) unit.stage = stage;
+        // Only the user can go on from here, so the task comes forward; a form being filled in stays.
+        if (wait && !lead.waiting && !selectedTask?.editor) selectedTask = task;
+        for (const unit of units) Object.assign(unit, { stage, waiting: Boolean(wait) });
       },
     });
     const images = Array.isArray(result) ? result : [result];
@@ -1648,13 +1668,14 @@ function selectTask(task) {
 }
 
 function taskState(task) {
+  if (!task.settled && task.units.some(unit => unit.state === 'running' && unit.waiting)) return 'waiting';
   if (!task.settled) return task.units.some(unit => unit.state === 'running' || unit.state === 'importing') ? 'running' : 'queued';
   if (task.units.some(unit => unit.state === 'failed')) return 'failed';
   const done = task.units.filter(unit => unit.state === 'done');
   return !done.length ? 'cancelled' : done.some(unit => unit.result.misaligned) ? 'warning' : 'done';
 }
 
-const taskMarks = { queued: '…', running: '', done: '✓', warning: '!', failed: '✗', cancelled: '–' };
+const taskMarks = { queued: '…', running: '', waiting: '!', done: '✓', warning: '!', failed: '✗', cancelled: '–' };
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -2363,7 +2384,6 @@ function renderMenu(menuId, choices, selected) {
 
 function syncModelControls() {
   byId('model').disabled = busy || !models.length;
-  for (const button of effortButtons) button.disabled = busy || effortChoices.length < 2;
 }
 
 const effortNames = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'X-High', max: 'Max', ultra: 'Ultra' };
@@ -2426,56 +2446,99 @@ function segmentedControl(group, choices, selected, onSelect, { check = true } =
   return nodes;
 }
 
-function updateConfigSummary() {
+// What can be set for the chosen image model, shown next to the estimated time. Each model keeps its own choice.
+function imageLevels() {
+  const provider = currentProvider();
+  if (provider === 'flow') {
+    return {
+      current: flowSize, label: flowSizeLabel(), hint: '⚡ 1K nhanh nhất. 2K nét hơn, cần gói Google AI.',
+      choices: [
+        { id: 'fast', label: '⚡ 1K', title: 'Nhanh · ảnh 1K, Thinking Low · yêu cầu phức tạp có thể kém chính xác hơn' },
+        { id: '1k', label: '1K', title: 'Ảnh 1K, Thinking Medium · nhiều lượt mỗi ngày hơn 2K' },
+        { id: '2k', label: '2K', title: 'Ảnh 2K, Thinking Medium · cần gói Google AI' },
+      ],
+      pick(id) {
+        flowSize = id;
+        localStorage.setItem('ttpq.flow-size', id);
+      },
+    };
+  }
+  if (provider === 'chatgpt') {
+    const names = [...(chatWeb?.levels ?? [])];
+    if (chatLevel && chatLevel !== 'instant' && !names.includes(chatLevel)) names.push(chatLevel);
+    return {
+      current: chatLevel, label: chatLevel === '' ? 'Chrome' : chatLevelLabel(),
+      hint: chatWeb?.levels?.length ? 'Instant nhanh nhất. ChatGPT nhớ mức này cho cả các đoạn chat mới của bạn.'
+        : 'Để có thêm mức: Cài đặt → ChatGPT web → 3 · Kết nối.',
+      choices: [
+        { id: 'instant', label: 'Instant', title: 'Nhanh nhất' },
+        ...names.map(name => ({ id: name, label: name, title: name + ' · suy nghĩ trước khi vẽ, chậm hơn Instant' })),
+        { id: '', label: 'Theo cửa sổ Chrome', title: 'Giữ mức đang chọn trong cửa sổ Chrome của TTPQ' },
+      ],
+      pick(id) {
+        chatLevel = id;
+        localStorage.setItem('ttpq.chat-level', id);
+      },
+    };
+  }
   const model = models.find(item => item.id === modelId);
-  if (useAntigravity()) {
-    byId('config-summary').textContent = 'Nano Banana 3 · Antigravity · Cài đặt ›';
-    byId('config-summary').setAttribute('title', 'Nano Banana 3 qua Antigravity CLI');
-    return;
-  }
-  if (useFlow()) {
-    byId('config-summary').textContent = 'Flow · NB3 · ' + flowSizeLabel() + ' · Cài đặt ›';
-    byId('config-summary').setAttribute('title', 'Nano Banana 3 qua Google Flow, ảnh ' + flowSizeLabel());
-    return;
-  }
-  if (useChatWeb()) {
-    byId('config-summary').textContent = 'ChatGPT web · ' + chatLevelLabel() + ' · Cài đặt ›';
-    byId('config-summary').setAttribute('title', 'GPT Image qua trang ChatGPT, chế độ chat');
-    return;
-  }
-  const summary = (model?.label || model?.id || 'Model mặc định') + ' · ' + (effortLabel(effort) || 'Auto');
-  byId('config-summary').textContent = summary + ' · Cài đặt ›';
-  byId('config-summary').setAttribute('title', summary);
+  if (provider !== 'codex' || !model?.efforts?.length) return null;
+  return {
+    current: effort, label: effortLabel(effort) || 'Auto', title: (model.label || model.id) + ' · đổi model trong Cài đặt',
+    hint: 'Mức cao hơn chờ lâu hơn, chưa chắc ảnh đẹp hơn.',
+    choices: [
+      { id: '', label: 'Auto', title: model.efforts.includes('low') ? 'Dùng mức ' + effortLabel('low') + ' để có ảnh nhanh nhất.'
+        : 'Mức mặc định của model' + (model.defaultEffort ? ': ' + effortLabel(model.defaultEffort) : '') + '.' },
+      ...model.efforts.map(value => ({ id: value, label: effortLabel(value), title: effortHints[value] })),
+    ],
+    pick(id) {
+      effort = id;
+      localStorage.setItem(modelKey, modelId);
+      localStorage.setItem(effortKey, effort);
+    },
+  };
 }
 
-function renderEfforts(preferred) {
+let levelOpen = false;
+
+function setLevelOpen(open) {
+  levelOpen = open;
+  renderLevel();
+}
+
+function renderLevel() {
+  const levels = toolsMode ? null : imageLevels();
+  if (!levels) levelOpen = false;
+  const toggle = byId('level-toggle');
+  const limit = unitLimit(currentProvider()) || 1;
+  byId('level-time').textContent = '≈ ' + clock(expectedImageMs() * (useFlow() ? 1 : Math.ceil((editMode ? variantChoice : 1) / limit)));
+  byId('level-name').textContent = levels?.label ?? '';
+  byId('level-arrow').hidden = !levels;
+  toggle.setAttribute('class', levels ? 'can-open' : '');
+  toggle.setAttribute('aria-expanded', String(levelOpen));
+  toggle.setAttribute('tabindex', levels ? '0' : '-1');
+  toggle.setAttribute('title', levels ? 'Đổi mức: ' + levels.label + (levels.title ? ' · ' + levels.title : '') : 'Thời gian ước tính');
+  byId('level-picker').hidden = !levelOpen;
+  if (!levelOpen) return;
+  byId('level-hint').textContent = levels.hint;
+  segmentedControl(byId('level-buttons'), levels.choices, levels.current, id => {
+    levels.pick(id);
+    setLevelOpen(false);
+  }, { check: false });
+}
+
+const toggleLevel = () => { if (!busy && imageLevels()) setLevelOpen(!levelOpen); };
+byId('level-toggle').addEventListener('click', toggleLevel);
+byId('level-toggle').addEventListener('keydown', event => {
+  if (event.key !== ' ' && event.key !== 'Enter') return;
+  event.preventDefault();
+  toggleLevel();
+});
+
+function chooseEffort(preferred) {
   const model = models.find(item => item.id === modelId);
-  effortChoices = [
-    { id: '', name: 'Auto' },
-    ...(model?.efforts ?? []).map(value => ({ id: value, name: effortLabel(value) })),
-  ];
-  effort = effortChoices.some(choice => choice.id === preferred) ? preferred : '';
-  const group = byId('effort-buttons');
-  const autoHint = !model || model.efforts?.includes('low') ? 'Dùng mức ' + effortLabel('low') + ' để có ảnh nhanh nhất.'
-    : 'Mức mặc định của model' + (model.defaultEffort ? ': ' + effortLabel(model.defaultEffort) : '') + '.';
-  const showEffort = () => {
-    byId('effort-value').textContent = effortLabel(effort) || 'Auto';
-    byId('effort-hint').textContent = effort ? effortHints[effort] ?? '' : autoHint;
-  };
-  effortButtons = model ? segmentedControl(group, effortChoices.map(choice => ({
-    id: choice.id, label: choice.name,
-    title: choice.id ? effortHints[choice.id] : autoHint,
-  })), effort, value => {
-    effort = value;
-    localStorage.setItem(modelKey, modelId);
-    localStorage.setItem(effortKey, effort);
-    updateConfigSummary();
-    showEffort();
-  }) : [];
-  if (!model) group.textContent = '';
-  byId('effort-field').hidden = !model;
-  showEffort();
-  updateConfigSummary();
+  effort = model?.efforts?.includes(preferred) ? preferred : '';
+  renderLevel();
   syncModelControls();
 }
 
@@ -2568,7 +2631,7 @@ function loadModels(catalog) {
   const chosen = models.find(model => model.id === saved) || models.find(model => model.isDefault) || models[0];
   modelId = chosen?.id ?? '';
   renderMenu('model-menu', models.map(model => ({ id: model.id, name: model.label || model.id })), modelId);
-  renderEfforts(chosen?.id === saved ? localStorage.getItem(effortKey) : '');
+  chooseEffort(chosen?.id === saved ? localStorage.getItem(effortKey) : '');
 }
 
 function renderPresets() {
@@ -2606,12 +2669,16 @@ function setMode(edit, tools = false) {
   byId('context-card').hidden = !edit;
   byId('preview-send').hidden = !edit;
   closeSendPreview();
-  byId('variant-row').hidden = !edit;
+  // A new picture has no variants, but the row still holds the level and the time.
+  byId('variant-row').hidden = tools;
+  byId('variant-buttons').hidden = !edit;
+  byId('variant-label').textContent = edit ? 'Biến thể' : 'Mức';
+  levelOpen = false;
   byId('provider-row').hidden = tools || !account?.antigravity;
   byId('selection-actions').hidden = !edit;
   byId('generation-controls').hidden = edit || tools;
   byId('tools-view').hidden = !tools;
-  for (const id of ['reference-section', 'preset-section', 'config-summary', 'recent-prompts']) byId(id).hidden = tools;
+  for (const id of ['reference-section', 'preset-section', 'recent-prompts']) byId(id).hidden = tools;
   if (tools) renderToolsDocument();
   historyExpanded = false;
   renderHistory();
@@ -2649,7 +2716,6 @@ function applyStatus(reply, session) {
   connectedSession = session.name;
   renderProvider();
   renderVariantButtons();
-  updateConfigSummary();
   updateSubmitLabel();
   renderReferences();
   updateHeader();
@@ -2673,7 +2739,7 @@ async function checkConnection(session) {
       return action ? { text: pluginNote(), action } : pluginNote();
     }
     return connectorOutdated()
-      ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true) } }
+      ? { text: 'Connector cũ hơn plugin, một số tính năng sẽ không chạy.', action: { label: 'Xem', onClick: () => showSettings(true, 'system') } }
       : '';
   }
   if (currentProvider() !== 'codex') return '';
@@ -2773,7 +2839,7 @@ function renderProvider() {
     imageProvider = id;
     localStorage.setItem('ttpq.image-provider', id);
     updateHeader();
-    updateConfigSummary();
+    levelOpen = false;
     updateSubmitLabel();
     renderVariantButtons();
     if (useAntigravity() && !antigravity?.signedIn) loadAntigravity();
@@ -2789,7 +2855,7 @@ async function loadFlow() {
     flow = await call({ type: 'flow-info' }, await findSession());
     updateHeader();
     if (!useFlow() || flow.signedIn) return '';
-    return flow.chrome ? { text: 'Google Flow chưa sẵn sàng.', action: { label: 'Thiết lập Flow', onClick: () => showSettings(true) } }
+    return flow.chrome ? { text: 'Google Flow chưa sẵn sàng.', action: { label: 'Thiết lập Flow', onClick: () => showSettings(true, 'flow') } }
       : 'Google Flow cần Google Chrome. Cài Chrome rồi bấm Kiểm tra lại.';
   });
 }
@@ -2834,17 +2900,6 @@ function renderFlow() {
     card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Tài khoản'),
       el('span', { class: 'kv-value' }, !flow.chrome ? 'Chưa có Google Chrome' : flow.signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập')));
   }
-  const sizes = el('div', { class: 'seg-group compact', role: 'radiogroup', 'aria-label': 'Cỡ ảnh Flow' });
-  card.appendChild(el('div', { class: 'row' }, el('span', { class: 'kv-key' }, 'Cỡ ảnh'), sizes));
-  segmentedControl(sizes, [
-    { id: 'fast', label: '⚡ 1K', title: 'Nhanh · ảnh 1K, Thinking Low · yêu cầu phức tạp có thể kém chính xác hơn' },
-    { id: '1k', label: '1K', title: 'Ảnh 1K, Thinking Medium · nhiều lượt mỗi ngày hơn 2K' },
-    { id: '2k', label: '2K', title: 'Ảnh 2K, Thinking Medium · cần gói Google AI' },
-  ], flowSize, id => {
-    flowSize = id;
-    localStorage.setItem('ttpq.flow-size', id);
-    updateConfigSummary();
-  }, { check: false });
   card.appendChild(el('span', { class: 'card-note' }, 'Google có thể đóng watermark nhìn thấy được tùy khu vực và gói; TTPQ giữ nguyên ảnh Flow trả về. ' +
     'Ảnh gửi đi và ảnh kết quả được lưu trong dự án “TTPQ AI Studio” trên Flow.'));
   card.appendChild(el('span', { class: 'card-note warn' }, 'Tự động hóa trang Flow có thể trái điều khoản của Google và khiến tài khoản bị hạn chế.'));
@@ -2866,7 +2921,7 @@ async function loadChatWeb() {
     chatWeb = await call({ type: 'chat-info' }, await findSession());
     updateHeader();
     if (!useChatWeb() || chatWeb.signedIn) return '';
-    return chatWeb.chrome ? { text: 'ChatGPT web chưa sẵn sàng.', action: { label: 'Thiết lập ChatGPT', onClick: () => showSettings(true) } }
+    return chatWeb.chrome ? { text: 'ChatGPT web chưa sẵn sàng.', action: { label: 'Thiết lập ChatGPT', onClick: () => showSettings(true, 'chat') } }
       : 'ChatGPT web cần Google Chrome. Cài Chrome rồi bấm Kiểm tra lại.';
   });
 }
@@ -2899,6 +2954,7 @@ async function connectChatWeb() {
 }
 
 function renderChatWeb() {
+  renderLevel(); // the list of levels comes with the connection
   const card = byId('chat-card');
   card.textContent = '';
   card.hidden = !account?.chatWeb || connectorState !== 'ready';
@@ -2909,23 +2965,8 @@ function renderChatWeb() {
     card.appendChild(el('div', { class: 'kv' }, el('span', { class: 'kv-key' }, 'Tài khoản'),
       el('span', { class: 'kv-value' }, !chatWeb.chrome ? 'Chưa có Google Chrome' : chatWeb.signedIn ? 'Đã đăng nhập' : 'Chưa đăng nhập')));
   }
-  card.appendChild(el('span', { class: 'kv-key' }, 'Mức trả lời'));
-  const levels = el('div', { class: 'seg-group', role: 'radiogroup', 'aria-label': 'Mức trả lời của ChatGPT' });
-  card.appendChild(levels);
-  const names = [...(chatWeb?.levels ?? [])];
-  if (chatLevel && chatLevel !== 'instant' && !names.includes(chatLevel)) names.push(chatLevel);
-  segmentedControl(levels, [
-    { id: 'instant', label: 'Instant', title: 'Nhanh nhất' },
-    ...names.map(name => ({ id: name, label: name, title: name + ' · suy nghĩ trước khi vẽ, chậm hơn Instant' })),
-    { id: '', label: 'Theo cửa sổ Chrome', title: 'Giữ mức đang chọn trong cửa sổ Chrome của TTPQ' },
-  ], chatLevel, id => {
-    chatLevel = id;
-    localStorage.setItem('ttpq.chat-level', id);
-    updateConfigSummary();
-    updateSubmitLabel();
-  }, { check: false });
-  card.appendChild(el('span', { class: 'card-note' }, (chatWeb?.levels?.length ? '' : 'Bấm 3 · Kết nối để đọc thêm các mức tài khoản này có. ') +
-    'ChatGPT nhớ mức này cho cả tài khoản, nên các đoạn chat mới của bạn cũng theo mức vừa chọn.'));
+  card.appendChild(el('span', { class: 'card-note' }, (chatWeb?.levels?.length ? '' : 'Bấm 3 · Kết nối để đọc thêm các mức trả lời tài khoản này có. ') +
+    'Chọn mức trả lời ở màn hình chính, cạnh thời gian ước tính.'));
   card.appendChild(el('span', { class: 'card-note' }, 'Mỗi ảnh là một đoạn chat mới, lưu trong lịch sử ChatGPT của bạn.'));
   card.appendChild(el('span', { class: 'card-note warn' }, 'Điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động. Tài khoản có thể bị hạn chế, kể cả phần Codex nếu dùng cùng tài khoản.'));
   if (!chatWeb?.signedIn) {
@@ -3126,7 +3167,7 @@ async function openConnector() {
 }
 
 function connectAction() {
-  if (connectorState === 'ready' && (useFlow() || useChatWeb())) return showSettings(true);
+  if (connectorState === 'ready' && (useFlow() || useChatWeb())) return showSettings(true, providerPage());
   if (connectorState === 'ready' && useAntigravity()) return startGoogleLogin();
   if (connectorState === 'no-folder') return chooseConnectionFolder();
   if (connectorState === 'no-session') return openConnector();
@@ -3159,7 +3200,7 @@ async function copyText(text, done) {
 }
 
 async function startLogin(method) {
-  showSettings(true);
+  showSettings(true, 'codex');
   if (busy) return;
   await run(async () => {
     const session = await findSession();
@@ -3649,7 +3690,7 @@ async function loadAppInfo(force, announce) {
     renderVersion();
     if (announce) {
       return appUpdateInfo.newer
-        ? { text: 'Có bản TTPQ AI Studio ' + appUpdateInfo.latest + '.', action: { label: 'Xem', onClick: () => showSettings(true) } }
+        ? { text: 'Có bản TTPQ AI Studio ' + appUpdateInfo.latest + '.', action: { label: 'Xem', onClick: () => showSettings(true, 'system') } }
         : '';
     }
     return force ? (appUpdateInfo.checkError || (appUpdateInfo.newer ? 'Có bản ' + appUpdateInfo.latest + '.' : 'Đang dùng bản mới nhất.')) : '';
@@ -3784,7 +3825,7 @@ async function refreshConnection() {
 }
 
 byId('connect').addEventListener('click', () => connectAction());
-byId('connection').addEventListener('click', () => showSettings(true));
+byId('connection').addEventListener('click', () => showSettings(true, connectorState === 'ready' ? providerPage() : 'codex'));
 byId('status-action').addEventListener('click', () => { const action = statusAction; if (action && !busy) action.onClick(); });
 byId('edit').addEventListener('click', () => setMode(true));
 byId('generate').addEventListener('click', () => setMode(false));
@@ -3871,12 +3912,104 @@ byId('history-clear').addEventListener('click', () => {
   localStorage.removeItem(historyKey);
   renderHistory();
 });
-function showSettings(open) {
+// ---- Settings: a short list, and one page for each entry, like a phone's ----
+// The composer below is hidden meanwhile; tasks keep running and the status line stays.
+let settingsPage = null;
+
+const settingsPages = {
+  codex: 'Codex · ChatGPT', chat: 'ChatGPT web', flow: 'Google Flow', antigravity: 'Nano Banana 3 · Google',
+  model: 'Model của Codex', edit: 'Sửa vùng chọn', preset: 'Style Preset', profile: 'Profile nhân vật',
+  history: 'Prompt gần đây', system: 'Connector & phiên bản',
+};
+
+// Where to go for the provider in use: its account page.
+function providerPage() {
+  return useFlow() ? 'flow' : useChatWeb() ? 'chat' : useAntigravity() ? 'antigravity' : 'codex';
+}
+
+// [value, tone] shown at the right of a row; tone 'warn' also counts for the line at the top.
+function settingsState(page) {
+  const ready = connectorState === 'ready';
+  if (page === 'codex') {
+    if (!ready) return [connectorState === 'searching' ? 'Đang tìm…' : 'Chưa có Connector', 'warn'];
+    if (loginState) return ['Đang đăng nhập…', ''];
+    return account?.auth === 'chatgpt' ? [planLabel(account.plan), 'ok'] : ['Chưa đăng nhập', 'warn'];
+  }
+  if (page === 'chat') return !chatWeb ? ['Chưa kiểm tra', ''] : !chatWeb.chrome ? ['Chưa có Chrome', 'warn'] : chatWeb.signedIn ? ['Đã kết nối', 'ok'] : ['Chưa kết nối', 'warn'];
+  if (page === 'flow') return !flow ? ['Chưa kiểm tra', ''] : !flow.chrome ? ['Chưa có Chrome', 'warn'] : flow.signedIn ? ['Đã kết nối', 'ok'] : ['Chưa kết nối', 'warn'];
+  if (page === 'antigravity') return !antigravity ? ['Chưa kiểm tra', ''] : !antigravity.installed ? ['Chưa cài', 'warn'] : antigravity.signedIn === false ? ['Chưa đăng nhập', 'warn'] : ['Sẵn sàng', 'ok'];
+  if (page === 'system') {
+    if (!ready) return ['Connector chưa chạy', 'warn'];
+    if (connectorOutdated()) return ['Cần cập nhật Connector', 'warn'];
+    return appUpdateInfo?.newer ? ['Có bản ' + appUpdateInfo.latest, 'warn'] : ['Plugin ' + pluginVersion(), ''];
+  }
+  if (page === 'edit') return ['Ngữ cảnh ' + byId('context-value').textContent, ''];
+  if (page === 'profile') return [byId('profile-folder-status').textContent || 'Chưa chọn thư mục', ''];
+  return ['', ''];
+}
+
+const settingsGroups = [
+  ['TÀI KHOẢN', ['codex', 'chat', 'flow', 'antigravity']],
+  ['TẠO ẢNH', ['model', 'edit', 'preset', 'profile', 'history']],
+  ['HỆ THỐNG', ['system']],
+];
+const settingsSubs = {
+  model: 'Lượt Codex đọc và soạn yêu cầu', preset: 'Sửa preset đang chọn', history: 'Xóa các prompt đã lưu',
+};
+
+function renderSettingsHome() {
+  const list = byId('settings-list');
+  if (byId('settings-view').hidden || !list) return;
+  list.textContent = '';
+  for (const [title, pages] of settingsGroups) {
+    // A provider the Connector does not offer has no page to open.
+    const shown = pages.filter(page => !['chat', 'flow', 'antigravity'].includes(page) || !settingsCard(page).hidden);
+    if (!shown.length) continue;
+    list.appendChild(el('div', { class: 'settings-group' }, title));
+    const rows = el('div', { class: 'settings-rows' });
+    for (const page of shown) {
+      const [value, tone] = settingsState(page);
+      const row = el('div', { class: 'settings-row', role: 'button', tabindex: '0', 'data-page': page },
+        el('div', { class: 'settings-row-text' }, el('span', { class: 'settings-row-name' }, settingsPages[page]),
+          settingsSubs[page] ? el('span', { class: 'settings-row-sub' }, settingsSubs[page]) : null),
+        value ? el('span', { class: 'settings-row-value', 'data-tone': tone, title: value }, value) : null,
+        el('span', { class: 'settings-row-arrow', 'aria-hidden': 'true' }, '›'));
+      row.addEventListener('click', () => openSettingsPage(page));
+      row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') openSettingsPage(page); });
+      rows.appendChild(row);
+    }
+    list.appendChild(rows);
+  }
+  // The provider in use first, then the Connector; other providers' problems wait for their page.
+  const alert = byId('settings-alert');
+  const urgent = [providerPage(), 'system'].find(page => settingsState(page)[1] === 'warn');
+  alert.hidden = !urgent;
+  alert.textContent = urgent ? '⚠ ' + settingsPages[urgent] + ': ' + settingsState(urgent)[0] + ' ›' : '';
+  alert.dataset.page = urgent ?? '';
+}
+
+function settingsCard(page) {
+  return byId({ chat: 'chat-card', flow: 'flow-card', antigravity: 'antigravity-card' }[page]);
+}
+
+function openSettingsPage(page) {
+  settingsPage = settingsPages[page] ? page : null;
+  byId('settings-home').hidden = Boolean(settingsPage);
+  for (const node of document.querySelectorAll('.settings-page')) node.hidden = node.dataset.page !== settingsPage;
+  byId('settings-title').textContent = settingsPage ? settingsPages[settingsPage] : 'Cài đặt';
+  byId('settings-back').title = settingsPage ? 'Về danh sách Cài đặt (Esc)' : 'Đóng Cài đặt (Esc)';
+  byId('form-scroll').scrollTop = 0;
+  renderSettingsHome();
+}
+
+// page: open straight at that page; true opens the list.
+function showSettings(open, page = null) {
   const wasOpen = !byId('settings-view').hidden;
+  open = Boolean(open);
   byId('main-view').hidden = open;
   byId('settings-view').hidden = !open;
+  document.body.classList.toggle('settings-open', open);
   byId('settings-toggle').setAttribute('aria-pressed', String(open));
-  byId('form-scroll').scrollTop = 0;
   if (open && !wasOpen) {
     renderAccount();
     renderCodex();
@@ -3884,10 +4017,34 @@ function showSettings(open) {
     if (!codexInfo) loadCodexInfo(false).then(() => { if (!appUpdateInfo) loadAppInfo(false); });
     else if (!appUpdateInfo) loadAppInfo(false);
   }
+  if (open) openSettingsPage(page);
+  else byId('form-scroll').scrollTop = 0;
 }
+
+// Every card that changes refreshes the list's states too.
+renderAccount = afterRender(renderAccount);
+renderCodex = afterRender(renderCodex);
+renderVersion = afterRender(renderVersion);
+renderFlow = afterRender(renderFlow);
+renderChatWeb = afterRender(renderChatWeb);
+renderAntigravity = afterRender(renderAntigravity);
+function afterRender(render) {
+  return (...args) => {
+    const result = render(...args);
+    renderSettingsHome();
+    return result;
+  };
+}
+
 byId('settings-toggle').addEventListener('click', () => showSettings(byId('settings-view').hidden));
-byId('settings-back').addEventListener('click', () => showSettings(false));
-byId('config-summary').addEventListener('click', () => showSettings(true));
+byId('settings-back').addEventListener('click', () => (settingsPage ? openSettingsPage(null) : showSettings(false)));
+byId('settings-alert').addEventListener('click', () => openSettingsPage(byId('settings-alert').dataset.page));
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || byId('settings-view').hidden) return;
+  if (['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return; // Esc there belongs to the field
+  if (settingsPage) openSettingsPage(null);
+  else showSettings(false);
+});
 byId('status-more').addEventListener('click', () => {
   const details = byId('status-details');
   details.hidden = !details.hidden;
@@ -3900,7 +4057,7 @@ byId('model').addEventListener('change', event => {
   modelId = choice.id;
   localStorage.setItem(modelKey, modelId);
   localStorage.setItem(effortKey, '');
-  renderEfforts('');
+  chooseEffort('');
 });
 function addReferences(files, character) {
   const known = new Set(references.map(file => file.key));
@@ -4470,7 +4627,20 @@ const promptRewriter = createRewriter({
 function syncPromptHint() {
   byId('prompt-hint').hidden = Boolean((byId('prompt').value ?? '').trim());
 }
-byId('prompt').addEventListener('blur', syncPromptHint);
+// Not while the mouse is still down: the field loses focus on mousedown, and the buttons above it
+// (✨ Viết rõ, Thay ai?) would move before mouseup, so the click that blurred it would miss them.
+let hintLater;
+byId('prompt').addEventListener('blur', () => {
+  clearTimeout(hintLater);
+  const sync = () => {
+    clearTimeout(hintLater);
+    document.removeEventListener('mouseup', sync, true);
+    // After this click's own handlers.
+    setTimeout(syncPromptHint, 0);
+  };
+  document.addEventListener('mouseup', sync, true);
+  hintLater = setTimeout(sync, 1500); // focus left by keyboard: no mouseup comes
+});
 
 function updatePromptComposer() {
   const swap = activeSelectionAction === 'swap';
@@ -4514,14 +4684,13 @@ for (const action of ['fill', 'swap']) {
 }
 
 function updateSubmitLabel() {
+  renderLevel();
   if (toolsMode) {
     byId('submit').textContent = 'Giao cho Codex';
     return;
   }
   const base = editMode ? selectionActionLabels[activeSelectionAction] : 'Tạo ảnh mới';
   byId('submit').textContent = editMode && variantChoice > 1 ? base + ' ×' + variantChoice : base;
-  const limit = unitLimit(currentProvider()) || 1;
-  byId('variant-estimate').textContent = '≈ ' + clock(expectedImageMs() * (useFlow() ? 1 : Math.ceil((editMode ? variantChoice : 1) / limit)));
 }
 
 function renderVariantButtons() {
@@ -4569,7 +4738,7 @@ renderVariantButtons();
 renderProvider();
 setupPromptGrip();
 renderPresets();
-renderEfforts('');
+chooseEffort('');
 renderReferences();
 renderHistory();
 setMode(true);

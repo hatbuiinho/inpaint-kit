@@ -96,7 +96,7 @@
     .task-tile { position: relative; box-sizing: border-box; width: 36px; height: 36px; margin: 4px 3px 0 0; border: 2px solid #55585f; border-radius: 6px; background: #3b3c43; overflow: hidden; cursor: pointer; }
     .task-tile[data-state="running"] { border-color: #4b9cf5; }
     .task-tile[data-state="done"] { border-color: #4f9c84; }
-    .task-tile[data-state="warning"] { border-color: #f0b45b; }
+    .task-tile[data-state="warning"], .task-tile[data-state="waiting"] { border-color: #f0b45b; }
     .task-tile[data-state="failed"] { border-color: #e5645f; }
     .task-tile[aria-expanded="true"] { border-color: #ffffff; }
     .task-image { display: block; width: 32px; height: 32px; object-fit: cover; }
@@ -127,7 +127,27 @@
     #preset-editor label { margin-top: 6px; }
     #save-preset { margin-top: 6px; }
     #settings-toggle[aria-pressed="true"] { background: #365587; border-radius: 5px; }
-    .settings-head { margin: 12px 0 8px; }
+    .settings-head { justify-content: flex-start; margin: 8px 0 8px -6px; }
+    #settings-back { min-width: 28px; }
+    .settings-page[hidden], #settings-home[hidden], #settings-alert[hidden], .settings-row[hidden] { display: none; }
+    .settings-group { margin: 10px 0 4px 2px; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; color: #8b8f9a; }
+    .settings-group:first-child { margin-top: 0; }
+    .settings-rows { border: 1px solid #41434a; border-radius: 8px; background: #292a2f; overflow: hidden; }
+    .settings-row { display: flex; flex-direction: row; align-items: center; min-height: 36px; padding: 6px 10px; border-top: 1px solid #36373d; cursor: pointer; }
+    .settings-row:first-child { border-top: none; }
+    .settings-row:hover { background: #313238; }
+    .settings-row-text { flex: 1 1 auto; min-width: 0; }
+    .settings-row-name { display: block; font-size: 12px; color: #eeeff2; }
+    .settings-row-sub { display: block; margin-top: 1px; font-size: 10px; color: #8b8f9a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .settings-row-value { flex-shrink: 0; max-width: 45%; margin-left: 8px; font-size: 11px; color: #a9adb8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .settings-row-value[data-tone="ok"] { color: #7fd19b; }
+    .settings-row-value[data-tone="warn"] { color: #f0c27a; }
+    .settings-row-arrow { flex-shrink: 0; margin-left: 6px; color: #6f737d; }
+    #settings-alert { margin: 0 0 10px; padding: 8px 10px; border: 1px solid #6b5426; border-radius: 8px; background: #3a3020; color: #f0c27a; font-size: 11px; cursor: pointer; }
+    /* In Settings only the status line stays below: what was typed and the tasks keep running unseen. */
+    .settings-open #prompt-grip, .settings-open #selection-actions, .settings-open #character-swap, .settings-open #prompt-head, .settings-open #provider-row, .settings-open #variant-row, .settings-open #actions,
+    .settings-open #swap-who-row, .settings-open #prompt, .settings-open #prompt-hint, .settings-open #rewrite-result, .settings-open #profile-suggestions,
+    .settings-open #recent-prompts, .settings-open #level-picker, .settings-open #send-preview, .settings-open #tasks { display: none; }
     .settings-title { font-size: 14px; font-weight: 700; }
     #context-card { padding: 7px 10px; }
     #document-name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -145,15 +165,25 @@
     #recent-prompts { margin-bottom: 2px; }
     .recent-chip { max-width: 100%; margin: 0 4px 4px 0; font-size: 11px; }
     #variant-row, #provider-row { margin: 2px 0 6px; }
+    #variant-label { flex-shrink: 0; white-space: nowrap; }
+    #variant-buttons { flex-shrink: 0; flex-wrap: nowrap; }
+    #variant-buttons[hidden], #level-picker[hidden], #level-arrow[hidden] { display: none; }
+    #variant-buttons .seg { min-width: 26px; padding: 3px 4px; }
+    #level-toggle { display: flex; flex: 0 1 auto; flex-direction: row; align-items: center; min-width: 0; margin-left: auto; padding: 3px 0; font-size: 11px; color: #a9adb8; }
+    #level-toggle.can-open { padding: 3px 5px; border: 1px solid #494b54; border-radius: 6px; background: #2a2b30; color: #d5d8e0; cursor: pointer; }
+    #level-toggle.can-open:hover { border-color: #7199ed; }
+    #level-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 700; }
+    #level-time { flex-shrink: 0; margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #level-arrow { flex-shrink: 0; margin-left: 3px; font-size: 10px; }
+    #level-picker { margin: 0 0 6px; }
+    #level-buttons .seg { padding: 3px 8px; margin-bottom: 3px; }
     #variant-row .field-label, #provider-row .field-label { margin: 0 8px 0 0; }
-    #variant-estimate { flex-shrink: 0; font-size: 11px; color: #a9adb8; font-variant-numeric: tabular-nums; }
     #job-phase { display: block; margin-top: 3px; font-size: 11px; color: #c3c6d0; }
     #job-phase:empty { display: none; }
     #status-row { align-items: flex-start; }
     #status-row #status { flex: 1; min-width: 0; }
     #status-more { flex-shrink: 0; margin: 3px 0 0 6px; }
     #status-details { margin: 4px 0 0; max-height: 96px; overflow-y: auto; font-size: 11px; color: #a9adb8; white-space: pre-wrap; }
-    #config-summary { display: block; width: 100%; font-size: 12px; color: #c3c6d0; }
     .hint { font-size: 11px; color: #a9adb8; margin: 4px 0 0; }
     .section-head { display: flex; flex-direction: column; margin-bottom: 10px; }
     .section-title { font-size: 13px; font-weight: 700; color: #eeeff2; }
@@ -202,8 +232,6 @@
     .card-note.warn { color: #f0c27a; }
     .card-note.error { color: #f09b92; }
     .field-gap { margin-bottom: 4px; }
-    #effort-field[hidden] { display: none; }
-    .effort-head { margin: 12px 0 6px; }
     .seg-group { display: flex; flex-flow: row wrap; }
     .seg {
       box-sizing: border-box; margin: 0 4px 4px 0; padding: 6px 4px; border: 1px solid #4a4c55; border-radius: 6px;
@@ -217,14 +245,10 @@
     .seg.is-disabled { opacity: 0.45; cursor: default; }
     .seg.is-disabled:hover { background: #2f3036; border-color: #4a4c55; color: #d5d8e0; }
     .seg.is-selected.is-disabled:hover { background: #3d6fd9; border-color: #8fb0f7; color: #fff; }
-    .effort-grid .seg { flex: 1 0 22%; }
-    .effort-grid .seg:nth-child(4n) { margin-right: 0; }
     .compact { flex: 1; flex-wrap: nowrap; }
     .compact .seg { flex-shrink: 0; min-width: 32px; padding: 3px 7px; margin-bottom: 0; }
     #provider-buttons { flex-wrap: wrap; }
-    #chat-card .seg { padding: 3px 7px; }
     #provider-buttons .seg { margin-bottom: 4px; }
-    #effort-hint { margin-top: 3px; }
     .release-notes { white-space: pre-wrap; color: #c3c6d0; }
     #tools-view .tool-row { margin-top: 6px; }
     #agent-plan { margin-top: 8px; }
@@ -375,38 +399,48 @@
         </sp-dropdown>
         <p id="preset-note"></p>
       </div>
-      <sp-action-button id="config-summary" quiet title="Mở Cài đặt để đổi model, effort và tùy chọn hòa màu">Model mặc định · Auto</sp-action-button>
     </div>
 
     <div id="settings-view" class="form-inner" hidden>
       <div class="row settings-head">
-        <span class="settings-title">Cài đặt</span>
-        <sp-action-button id="settings-back" quiet>← Quay lại</sp-action-button>
+        <sp-action-button id="settings-back" quiet title="Quay lại (Esc)">←</sp-action-button>
+        <span id="settings-title" class="settings-title">Cài đặt</span>
       </div>
+      <!-- Settings work like a phone's: a short list, and one page for each entry. -->
+      <div id="settings-home">
+        <div id="settings-alert" role="button" tabindex="0" hidden></div>
+        <div id="settings-list"></div>
+      </div>
+      <div class="settings-page" data-page="codex" hidden>
       <div id="account-card" class="section" aria-live="polite"></div>
+      </div>
+      <div class="settings-page" data-page="antigravity" hidden>
       <div id="antigravity-card" class="section" aria-live="polite" hidden></div>
+      </div>
+      <div class="settings-page" data-page="chat" hidden>
       <div id="chat-card" class="section" aria-live="polite" hidden></div>
+      </div>
+      <div class="settings-page" data-page="flow" hidden>
       <div id="flow-card" class="section" aria-live="polite" hidden></div>
+      </div>
+      <div class="settings-page" data-page="system" hidden>
       <div id="codex-card" class="section" aria-live="polite"></div>
       <div id="version-card" class="section" aria-live="polite"></div>
+      </div>
+      <div class="settings-page" data-page="model" hidden>
       <div id="model-card" class="section">
         <div class="section-head">
-          <span class="section-title">Model &amp; Effort của Codex</span>
+          <span class="section-title">Model của Codex</span>
           <span class="section-sub">Điều khiển lượt Codex đọc và soạn yêu cầu; không đổi chất lượng PNG của GPT Image.</span>
         </div>
         <span class="slider-label field-gap">Model</span>
         <sp-dropdown id="model" placeholder="Mặc định" aria-label="Model GPT" disabled>
           <sp-menu id="model-menu" slot="options"></sp-menu>
         </sp-dropdown>
-        <div id="effort-field">
-          <div class="slider-head effort-head">
-            <span class="slider-label" id="effort-label">Effort</span>
-            <span id="effort-value" class="slider-value">Auto</span>
-          </div>
-          <div id="effort-buttons" class="seg-group effort-grid" role="radiogroup" aria-labelledby="effort-label"></div>
-          <span id="effort-hint" class="option-hint flush"></span>
-        </div>
+        <span class="option-hint flush">Effort chọn ở màn hình chính, cạnh thời gian ước tính.</span>
       </div>
+      </div>
+      <div class="settings-page" data-page="edit" hidden>
       <div id="edit-options" class="section">
         <div class="section-head">
           <span class="section-title">Sửa vùng chọn</span>
@@ -459,6 +493,8 @@
         </div>
 
       </div>
+      </div>
+      <div class="settings-page" data-page="preset" hidden>
       <div class="section">
         <div class="row">
           <span class="field-label">Style Preset</span>
@@ -476,17 +512,22 @@
           <sp-action-button id="save-preset">Lưu preset</sp-action-button>
         </div>
       </div>
+      </div>
+      <div class="settings-page" data-page="profile" hidden>
       <div class="section">
         <span class="field-label">Profile nhân vật</span>
         <sp-action-button id="choose-profile-folder" quiet>Chọn thư mục profile…</sp-action-button>
         <span id="profile-folder-status" class="field-label"></span>
         <p class="hint">Gõ @ trong mô tả để gắn profile làm ảnh tham chiếu.</p>
       </div>
+      </div>
+      <div class="settings-page" data-page="history" hidden>
       <div class="section">
         <div class="row">
           <span class="field-label">Prompt gần đây</span>
           <sp-action-button id="history-clear" quiet>Xóa lịch sử</sp-action-button>
         </div>
+      </div>
       </div>
     </div>
   </div>
@@ -520,7 +561,7 @@
         <p id="swap-note" class="hint" hidden></p>
       </div>
     </div>
-    <div class="row">
+    <div id="prompt-head" class="row">
       <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
       <sp-action-button id="swap-who-toggle" class="chip" aria-expanded="false" aria-controls="swap-who" title="Khi vùng chọn có nhiều người: ghi rõ người cần thay" hidden>＋ Thay ai?</sp-action-button>
       <sp-action-button id="rewrite" class="chip" title="Codex xem vùng chọn và viết ý của bạn thành mô tả rõ ràng. Không tạo ảnh.">✨ Viết rõ</sp-action-button>
@@ -542,7 +583,15 @@
     <div id="variant-row" class="row">
       <span class="field-label" id="variant-label">Biến thể</span>
       <div id="variant-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="variant-label"></div>
-      <span id="variant-estimate">≈ 1:15</span>
+      <div id="level-toggle" role="button" tabindex="0" aria-expanded="false" aria-controls="level-picker">
+        <span id="level-name"></span>
+        <span id="level-time">≈ 0:45</span>
+        <span id="level-arrow" aria-hidden="true">▾</span>
+      </div>
+    </div>
+    <div id="level-picker" hidden>
+      <div id="level-buttons" class="seg-group" role="radiogroup" aria-label="Mức của model"></div>
+      <span id="level-hint" class="hint"></span>
     </div>
     <div id="actions" class="row">
       <sp-button id="submit" variant="cta" title="⌘/Ctrl + Enter">Sửa vùng chọn</sp-button>

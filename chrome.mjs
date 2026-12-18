@@ -118,7 +118,7 @@ async function attach() {
   if (!address) return null;
   const { chromium } = createRequire(join(libraryFolder, 'package.json'))('playwright-core');
   try {
-    connection = await chromium.connectOverCDP(address, { timeout: 60_000 });
+    connection = await chromium.connectOverCDP(address, { timeout: 180_000 });
   } catch (error) {
     throw new Error('Chrome chưa cho phép Connector kết nối. Bấm cho phép khi Chrome hỏi trong cửa sổ Chrome của TTPQ, rồi thử lại. (' +
       error.message.split('\n')[0].slice(0, 160) + ')');
@@ -137,13 +137,32 @@ export async function showChrome(...pages) {
     ...pages], { detached: true, stdio: 'ignore' }).on('error', console.error).unref();
 }
 
-// setupError makes the error that sends the user back to the setup steps of the service being used.
-export async function openChrome(url, setupError, signal) {
+// Chrome may be asking the user; the caller can say so, and can be cancelled meanwhile.
+async function connectAsking(signal, onAsk) {
+  const work = Promise.resolve(connect());
+  work.catch(() => {}); // it may fail after the caller has gone
+  let asked = false;
+  const timer = setTimeout(() => { asked = true; onAsk?.(true); }, 2500);
+  let cancel;
   try {
-    const ready = await connect();
+    return await Promise.race([work, new Promise((_, reject) => {
+      cancel = () => reject(signal.reason);
+      signal?.addEventListener('abort', cancel, { once: true });
+    })]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+    if (asked) onAsk?.(false);
+  }
+}
+
+// setupError makes the error that sends the user back to the setup steps of the service being used.
+export async function openChrome(url, setupError, signal, onAsk) {
+  try {
+    const ready = await connectAsking(signal, onAsk);
     if (ready) return ready;
     await showChrome(url);
-    if (await waitFor(debugAddress, 15_000, signal, 500)) return await connect();
+    if (await waitFor(debugAddress, 15_000, signal, 500)) return await connectAsking(signal, onAsk);
   } catch (error) {
     signal?.throwIfAborted();
     throw setupError(error.message);

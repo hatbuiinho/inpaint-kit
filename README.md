@@ -154,7 +154,7 @@ Connector bản cũ chạy từng ảnh một.
 
 ## Đăng nhập và Connector
 
-Mở **Cài đặt** (hoặc bấm dòng trạng thái kết nối trên header):
+Mở **Cài đặt** (hoặc bấm dòng trạng thái kết nối trên header để vào thẳng trang tài khoản của model đang dùng). Cài đặt là một danh sách ngắn, mỗi mục ghi trạng thái ở bên phải; bấm vào mục để mở trang riêng, **←** hoặc Esc để quay lại. Trong trang **Codex · ChatGPT**:
 
 - **Đăng nhập bằng trình duyệt**: panel mở trang đăng nhập ChatGPT; đăng nhập xong, Connector nhận phiên và panel tự kết nối. Không cần Terminal.
 - **Dùng mã thiết bị**: panel hiện mã và trang `auth.openai.com/codex/device`; dùng khi trình duyệt không quay lại được Connector. Nếu trang báo chưa bật, bật *device code authorization* trong phần bảo mật của ChatGPT.
@@ -171,7 +171,11 @@ cách vào yêu cầu mà không sửa nội dung trong ô mô tả. Chọn **T�
 lưu preset riêng trên máy; preset tích hợp chỉ là bản nháp để thử chất lượng.
 **Model GPT** và **Effort** điều khiển lượt Codex, không đổi model tạo ảnh
 GPT Image hay chất lượng PNG. Panel lấy danh sách và mức effort từ phiên
-Codex đang kết nối, rồi lưu lựa chọn cho lần mở tiếp theo.
+Codex đang kết nối, rồi lưu lựa chọn cho lần mở tiếp theo. Model chọn trong
+**Cài đặt**; mức chọn bằng nút cạnh thời gian ước tính, ngay trên nút chạy.
+Nút này đổi theo model ảnh: effort của Codex, mức trả lời của ChatGPT, cỡ ảnh
+của Flow (Nano Banana không có mức). Mỗi bên nhớ mức riêng; form **✎** dùng
+mức đang chọn ở đây.
 Trong **+ Tham chiếu**, chọn **Từ layer đang chọn** để chụp một hay nhiều
 layer từ bảng Layers, **Từ tài liệu đang mở** để chụp ảnh tổng hợp, hoặc
 **Chọn tệp…** để chọn nhiều ảnh PNG/JPG (tối đa 4 ảnh,
@@ -183,7 +187,7 @@ cần chỉnh; các ảnh tham chiếu chỉ hướng dẫn kết quả. Ảnh c
 Codex khi chạy tác vụ; gỡ khỏi panel không xóa tệp gốc.
 
 Để dùng **profile nhân vật**, đặt ảnh PNG/JPG theo tên nhân vật (ví dụ
-`Tu sĩ An.png`), rồi chọn thư mục trong **Cài đặt → Chọn thư mục profile…** hoặc
+`Tu sĩ An.png`), rồi chọn thư mục trong **Cài đặt → Profile nhân vật → Chọn thư mục profile…** hoặc
 **⇄ Nhân vật → ＋ → Thư mục…**.
 Gõ `@Tu` trong ô mô tả và chọn đúng ảnh trong danh sách gợi ý. Profile
 được thêm vào danh sách tham chiếu với vai trò **Sản phẩm / Nhân vật**
@@ -228,13 +232,15 @@ Cần Google Chrome 144 trở lên. Trong **Cài đặt → Google Flow**, làm 
 2. **2 · Cho phép**: mở trang hướng dẫn trong cửa sổ đó. Bấm **Sao chép**, dán `chrome://inspect/#remote-debugging` vào tab mới (Chrome không cho phần mềm tự mở địa chỉ này), rồi đánh dấu **Allow remote debugging for this browser instance**. Chỉ bật ở cửa sổ có tab **★ CỬA SỔ CHROME CỦA TTPQ**, không bật ở Chrome dùng hằng ngày.
 3. **3 · Kết nối**: Chrome hỏi, bấm **Allow**. Connector giữ kết nối này; Chrome sẽ hỏi lại khi mở lại Connector hoặc cửa sổ Flow.
 
-Sau đó chọn **Flow** ở mục Model. Cỡ ảnh: **⚡ 1K** (Thinking Low, nhanh nhất), **1K** hoặc **2K** (Thinking Medium). Chọn 2–4 biến thể thì Flow tạo cùng lúc trong một lượt.
+Sau đó chọn **Flow** ở mục Model. Bấm nút mức cạnh thời gian ước tính để chọn cỡ ảnh: **⚡ 1K** (Thinking Low, nhanh nhất), **1K** hoặc **2K** (Thinking Medium). Chọn 2–4 biến thể thì Flow tạo cùng lúc trong một lượt.
 
-Lần đầu gửi ảnh lên, Flow hỏi về quyền dùng ảnh. Connector dừng lại để bạn tự đọc và trả lời trong cửa sổ Flow, rồi chạy lại tác vụ.
+Connector làm việc trong một tab riêng có dải chữ **TTPQ đang dùng tab này**; bạn vẫn dùng Flow ở tab khác được. Mỗi tác vụ bắt đầu bằng việc đưa tab đó về màn sẵn sàng: mở lại dự án, tắt chế độ Agent, đóng thông báo, xóa nội dung cũ. Trước khi bấm tạo mà có gì không đúng, Connector tự làm lại tối đa 3 lần, chưa tốn lượt nào. Đã bấm tạo thì không bao giờ bấm lại.
+
+Khi Flow hoặc Chrome cần bạn (bấm **Allow**, xác minh, xác nhận quyền dùng ảnh ở lần gửi đầu), tác vụ hiện **⏸ Chờ bạn…** và tự chạy tiếp khi bạn làm xong, chờ tối đa 10 phút (nút Allow: 3 phút). Riêng khi tài khoản Google bị đăng xuất thì cần đăng nhập rồi chạy lại.
 
 - **Rủi ro:** tự động hóa trang Flow có thể trái điều khoản của Google và khiến tài khoản bị hạn chế. Cân nhắc trước khi dùng tài khoản quan trọng.
 - Google có thể đóng watermark nhìn thấy được tùy khu vực và gói. TTPQ giữ nguyên ảnh Flow trả về.
-- Connector chỉ bấm tạo khi Flow báo lượt đó tốn **0 credit**, mỗi lần một tác vụ. Gặp yêu cầu xác minh thì dừng và đưa cửa sổ lên để bạn tự xử lý.
+- Connector chỉ bấm tạo khi Flow báo lượt đó tốn **0 credit**, mỗi lần một tác vụ. Gặp yêu cầu xác minh thì đưa cửa sổ lên và chờ bạn tự xử lý.
 - Để cửa sổ Chrome đó mở và không thao tác trong đó khi đang tạo ảnh. Nếu đã đóng, lượt sau tự mở lại.
 - Ảnh gửi đi và ảnh kết quả nằm trong dự án `TTPQ AI Studio` trên Flow; xóa ở đó khi không cần.
 - Hủy một lượt đã bấm tạo không bảo đảm hoàn lại hạn mức.
@@ -255,7 +261,7 @@ Sau đó chọn **ChatGPT** ở mục Model.
 
 - **Rủi ro:** điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động. Tài khoản có thể bị hạn chế, kể cả phần Codex nếu dùng cùng tài khoản.
 - Mỗi ảnh là một đoạn chat mới và nằm trong lịch sử ChatGPT; xóa ở đó khi không cần. Tối đa 2 ảnh chạy cùng lúc, mỗi ảnh một tab riêng; đoạn chat bạn tự mở trong cửa sổ đó không bị đụng tới.
-- **Mức trả lời** chọn trong Cài đặt → ChatGPT web: **Instant** (mặc định, nhanh nhất), các mức suy nghĩ lâu hơn mà tài khoản có, hoặc **Theo cửa sổ Chrome**. Danh sách được đọc khi bấm **3 · Kết nối**. ChatGPT nhớ mức này cho cả tài khoản, nên các đoạn chat mới của bạn cũng theo mức vừa chọn.
+- **Mức trả lời** chọn bằng nút mức cạnh thời gian ước tính ở màn hình chính: **Instant** (mặc định, nhanh nhất), các mức suy nghĩ lâu hơn mà tài khoản có, hoặc **Theo cửa sổ Chrome**. Danh sách được đọc khi bấm **3 · Kết nối**. ChatGPT nhớ mức này cho cả tài khoản, nên các đoạn chat mới của bạn cũng theo mức vừa chọn.
 - Để cửa sổ Chrome mở và không thao tác trong các tab ChatGPT do Connector mở khi đang tạo ảnh. Gặp yêu cầu xác minh thì Connector dừng và đưa cửa sổ lên để bạn tự xử lý.
 - ChatGPT đổi giao diện thì tính năng này có thể ngừng chạy cho tới khi TTPQ cập nhật.
 
