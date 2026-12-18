@@ -1,5 +1,14 @@
 # Thay đổi
 
+## 0.12.3
+- Giao diện gọn cho panel hẹp (dưới khoảng 360 px, gồm cả cỡ mặc định): model, số biến thể và mức gộp thành một hàng nút, bấm nút nào thì các lựa chọn của nút đó hiện bên dưới. Phần soạn mô tả thấp đi gần một nửa, nên phần trên không còn bị che.
+- Prompt gần đây thu vào nút ↻ cạnh ô mô tả, mỗi prompt một dòng.
+- Sửa lỗi chữ trên tab và nút bị gãy dòng hoặc tràn ra ngoài, và ô mô tả lệch khỏi lề, khi panel hẹp.
+- Đổi nhân vật: bật ⇄ Nhân vật rồi viết tự do trong ô mô tả, gõ @ để chọn nhân vật, ví dụ "thay người bên trái bằng @Lan, cho cười nhẹ". Panel luôn thêm chỉ dẫn kỹ thuật bên trong; gõ "thay … bằng @tên" thì chế độ tự bật. Bỏ bảng chọn, ô "Thay ai?" và nút Mặt & tóc / Cả đồ (muốn đổi cả quần áo thì ghi "cả trang phục"). Thay được nhiều người trong một câu.
+- ✨ Viết rõ đổi tên thành ✨ Tối ưu prompt, viết theo ba dòng Làm / Giữ / Tránh, và có kiểu riêng cho Đổi nhân vật.
+- Generative fill luôn gửi chỉ dẫn nối cảnh qua mép vùng chọn, kể cả khi có gõ mô tả.
+- Nhân vật gắn bằng @ không còn được gửi khi tên đã bị xóa khỏi mô tả; tên gõ tay hoặc lấy từ Prompt gần đây được tự gắn ảnh.
+
 ## 0.12.2
 - Cài đặt đổi từ danh sách sang 4 tab: Tài khoản, Tạo ảnh, Thư viện, Hệ thống. Chuyển mục không cần quay lại. Tab nằm ngang khi panel hẹp và tự thành cột bên trái khi panel rộng; thanh tab đứng yên khi cuộn. Dấu ✓ là đã sẵn sàng, dấu ! là cần bạn xử lý. Cài đặt mở lại đúng tab dùng lần trước.
 

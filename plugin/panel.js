@@ -298,7 +298,7 @@ function refreshSelectionSize() {
     label = 'Chưa đọc được vùng chọn';
   }
   const size = byId('selection-size');
-  const message = 'Vùng chọn: ' + label;
+  const message = (compact ? '' : 'Vùng chọn: ') + label;
   if (size.textContent !== message) size.textContent = message;
   size.setAttribute('data-warning', String(Boolean(warning)));
   const title = byId('document-name');
@@ -817,8 +817,8 @@ async function run(action) {
     'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
-    'cmyk-profile', 'cmyk-intent', 'swap-search', 'swap-more', 'swap-add-file', 'swap-add-layer', 'swap-folder', 'swap-who', 'swap-who-toggle', 'swap-action', 'fill-action'].map(byId)
-    .concat(variantButtons, providerButtons, swapScopeButtons);
+    'cmyk-profile', 'cmyk-intent', 'swap-action', 'fill-action', 'recent-toggle', 'provider-toggle', 'variant-toggle'].map(byId)
+    .concat(variantButtons, providerButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
   syncReferenceControls();
@@ -947,17 +947,17 @@ function clock(ms) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-function characterBindings(targetIndex) {
-  const profiles = references.flatMap((reference, index) => index !== targetIndex && reference.character && reference.role === 'subject'
+function characterBindings(refs, skip = []) {
+  const profiles = refs.flatMap((reference, index) => !skip.includes(index) && reference.character && reference.role === 'subject'
     ? [JSON.stringify(reference.character) + ' uses Reference ' + (index + 1) + ' for character identity, distinguishing features, clothing, and visible head-to-body proportions. Do not use the profile image for framing or overall scale.']
     : []);
   return profiles.length ? '\n\nCharacter profile bindings:\n' + profiles.join('\n') : '';
 }
 
 // Everything an edit sends to the model; the preview shows the result of this same function.
-async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, swapWho, context, maskAmount, keepSelection }) {
+async function buildEditRequest({ instruction, fill, swap, context, maskAmount, keepSelection }) {
   const softenEdges = byId('edge-blend').checked;
-  const castShadow = !swapTarget && byId('cast-shadow').checked;
+  const shadowWanted = byId('cast-shadow').checked;
   let selection;
   try {
     selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection });
@@ -969,14 +969,18 @@ async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, sw
     : '';
   // Kept with the task, so the same area can be run again with other words.
   const preset = selectedPreset;
-  const bindings = characterBindings(targetIndex);
+  const refs = [...references];
   const { square, x, y } = selection;
+  const swapped = swap ? swapTargets(instruction, refs) : [];
   const promptFor = text => {
-    const request = swapTarget
-      ? characterSwapPrompt({ who: swapWho, wish: text, character: swapName(swapTarget), number: targetIndex + 1, mode: swapMode })
+    // Words changed later ("✎") may leave the name out; it is still the same swap.
+    const targets = !swap ? [] : /(?:^|[\s(])@/.test(text) ? swapTargets(text, refs) : swapped;
+    const request = targets.length
+      ? characterSwapPrompt(text, targets.map(index => ({ name: refs[index].character, number: index + 1 })))
       : selectionEditPrompt(text, fill);
     return editPrompt({ square: { padded: square.padded }, x, y }, canvasContext +
-      stylePresets.compose(request, swapTarget || !text ? '' : preset) + (text || swapTarget ? bindings : ''), castShadow && Boolean(text));
+      stylePresets.compose(request, targets.length || !text ? '' : preset) + (text ? characterBindings(refs, targets) : ''),
+    shadowWanted && !targets.length && Boolean(text));
   };
   const opaque = !selection.transparency;
   selection.blend = {
@@ -991,7 +995,7 @@ async function buildEditRequest({ instruction, fill, swapTarget, targetIndex, sw
     selectionGuide: selection.guide,
     prompt: promptFor(instruction),
     // The swap prompt defines exactly which traits to take from the target profile.
-    ...(swapTarget ? { referenceRoles: references.map((ref, index) => index === targetIndex ? '' : ref.role ?? '') } : {}),
+    ...(swapped.length ? { referenceRoles: refs.map((ref, index) => swapped.includes(index) ? '' : ref.role ?? '') } : {}),
   };
   return { selection, payload, promptFor };
 }
@@ -1005,10 +1009,11 @@ function closeSendPreview() {
 async function showSendPreview() {
   closeSendPreview();
   const instruction = (byId('prompt').value ?? '').trim();
-  const targetIndex = activeSelectionAction === 'swap' ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
+  const fill = activeSelectionAction === 'fill';
+  const swap = activeSelectionAction === 'swap';
+  attachMentions(instruction, swap);
   const { selection, payload } = await buildEditRequest({
-    instruction, targetIndex, fill: activeSelectionAction === 'fill', swapTarget: references[targetIndex],
-    swapMode: swapScope, swapWho: swapWhoText(),
+    instruction, fill, swap,
     context: Number(byId('context-amount').value) / 100, maskAmount: Number(byId('mask-amount').value),
     keepSelection: false,
   });
@@ -1084,20 +1089,14 @@ async function keepOriginal(selection) {
 async function createImage(edit) {
   const instruction = (byId('prompt').value ?? '').trim();
   const selectionAction = edit ? activeSelectionAction : '';
-  const swap = selectionAction === 'swap';
   const fill = selectionAction === 'fill';
-  const targetIndex = swap ? references.findIndex(ref => ref.key === swapProfileKey) : -1;
-  if (swap && targetIndex < 0) {
-    openSwapPicker(true);
-    throw new Error('Chọn nhân vật thay vào, hoặc bấm ＋ để lấy ảnh từ máy hay từ layer.');
-  }
-  if (!swap && !fill && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
+  const swap = selectionAction === 'swap';
+  if (!fill && !swap && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
   if (tasks.filter(taskActive).length >= taskLimit) {
     throw new Error('Danh sách đã có ' + taskLimit + ' tác vụ chưa xong. Chờ bớt hoặc hủy một tác vụ.');
   }
-  const swapMode = swapScope;
-  const swapWho = swapWhoText();
-  const swapTarget = references[targetIndex];
+  attachMentions(instruction, swap);
+  const swapped = swap ? swapTargets(instruction, references).map(index => references[index].character) : [];
   if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
   const session = await findSession();
   if (session.name !== connectedSession) await checkConnection(session);
@@ -1108,7 +1107,7 @@ async function createImage(edit) {
   const task = {
     edit, title: edit ? selectionActionLabels[selectionAction] : 'Tạo ảnh mới', instruction, fill,
     provider: currentProvider(), providerLabel: providerName(),
-    swap: swapTarget ? { key: swapTarget.key, name: swapName(swapTarget), mode: swapMode, who: swapWho } : undefined,
+    swap: swapped.length ? { name: swapped.join(', ') } : undefined,
     timing: { capture: 0, model: 0, import: 0 },
   };
   let payload;
@@ -1118,7 +1117,7 @@ async function createImage(edit) {
     // Let the panel render before Photoshop takes modal control to read pixels.
     await new Promise(resolve => setTimeout(resolve, 32));
     const captureStart = Date.now();
-    const request = await buildEditRequest({ instruction, fill, swapTarget, targetIndex, swapMode, swapWho, context, maskAmount });
+    const request = await buildEditRequest({ instruction, fill, swap, context, maskAmount });
     task.timing.capture = Date.now() - captureStart;
     task.selection = request.selection;
     task.promptFor = request.promptFor;
@@ -1147,7 +1146,7 @@ async function createImage(edit) {
     };
     task.documentName = placeIntoDocument ? document.name : '';
     const preset = selectedPreset;
-    const bindings = characterBindings(targetIndex);
+    const bindings = characterBindings([...references]);
     task.promptFor = text => stylePresets.compose(text, preset) + bindings;
     payload = {
       prompt: task.promptFor(instruction),
@@ -1170,7 +1169,7 @@ async function createImage(edit) {
   return 'Đã thêm tác vụ.' + warning;
 }
 
-// ---- "✨ Viết rõ": Codex turns a short wish into a clear description, shown in the box before anything runs ----
+// ---- "✨ Tối ưu prompt": Codex turns a short wish into a clear description, shown in the box before anything runs ----
 // button starts and stops it; result is the line under the field with Codex's note and the way back.
 // gather() returns what Codex should look at; it runs after the wish was read.
 function createRewriter({ field, button, result, gather, grow }) {
@@ -1184,9 +1183,9 @@ function createRewriter({ field, button, result, gather, grow }) {
     result.hidden = !state;
     if (!state) return;
     const original = state.shown === 'original';
-    result.appendChild(el('p', { class: 'hint' }, original ? 'Đang dùng câu gốc.' : state.note || 'Đã viết rõ. Xem lại rồi chạy.'));
+    result.appendChild(el('p', { class: 'hint' }, original ? 'Đang dùng câu gốc.' : state.note || 'Đã tối ưu. Xem lại rồi chạy.'));
     const back = el('sp-action-button', { class: 'chip', title: original ? 'Dùng lại bản Codex viết' : 'Quay về câu bạn đã gõ' },
-      original ? '↪ Bản viết rõ' : '↩ Câu gốc');
+      original ? '↪ Bản tối ưu' : '↩ Câu gốc');
     back.addEventListener('click', () => {
       // Changes made by hand stay with the version they were made in.
       state[state.shown] = field.value ?? '';
@@ -1218,9 +1217,9 @@ function createRewriter({ field, button, result, gather, grow }) {
     if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
     const session = await findSession();
     if (session.name !== connectedSession || !account?.rewrite) await checkConnection(session);
-    if (!account?.rewrite) throw new Error('Connector chưa hỗ trợ Viết rõ. Cập nhật trong Cài đặt → Hệ thống.');
+    if (!account?.rewrite) throw new Error('Connector chưa hỗ trợ Tối ưu prompt. Cập nhật trong Cài đặt → Hệ thống.');
     if (account.auth !== 'chatgpt') {
-      const error = new Error('Viết rõ dùng Codex, cần đăng nhập ChatGPT trước.');
+      const error = new Error('Tối ưu prompt dùng Codex, cần đăng nhập ChatGPT trước.');
       error.needsLogin = true;
       throw error;
     }
@@ -1237,7 +1236,7 @@ function createRewriter({ field, button, result, gather, grow }) {
     }
     if (field.value !== typed) {
       const now = field.value ?? '';
-      return { text: 'Bạn đã sửa mô tả trong lúc chờ nên panel giữ câu của bạn.', action: { label: 'Dùng bản viết rõ', onClick: () => { use(now, reply); showStatus(''); } } };
+      return { text: 'Bạn đã sửa mô tả trong lúc chờ nên panel giữ câu của bạn.', action: { label: 'Dùng bản tối ưu', onClick: () => { use(now, reply); showStatus(''); } } };
     }
     use(typed, reply);
     return '';
@@ -1260,17 +1259,24 @@ function createRewriter({ field, button, result, gather, grow }) {
   return { reset };
 }
 
+// A Connector from before 0.12.3 does not know the swap mode.
+function rewriteMode(action) {
+  return action === 'swap' ? (account?.rewriteSwap ? 'swap' : 'edit') : action || 'edit';
+}
+
 async function gatherForRewrite() {
+  swapAuto = false; // the new wording must not switch the mode off again
+  attachMentions((byId('prompt').value ?? '').trim(), activeSelectionAction === 'swap');
   const attachments = await snapshotReferences();
   const request = {
-    mode: !editMode ? 'generate' : activeSelectionAction === 'fill' ? 'fill' : 'edit',
+    mode: !editMode ? 'generate' : rewriteMode(activeSelectionAction),
     referenceRoles: references.map(reference => reference.role ?? ''),
     referenceNames: references.map(reference => reference.character ?? ''),
     references: attachments.map(file => file.name),
     files: Object.fromEntries(attachments.map(file => [file.name, file.bytes])),
   };
   if (!editMode) return request;
-  await ensureRgbDocument('Viết rõ');
+  await ensureRgbDocument('Tối ưu prompt');
   let selection;
   try {
     // The map is always sent: "cái này" only makes sense together with it.
@@ -1288,7 +1294,7 @@ async function gatherForRewrite() {
 function rewriteRequestOf(task) {
   const { source, selectionGuide, references: names = [], referenceRoles, files } = task.request;
   return {
-    mode: !task.edit ? 'generate' : task.fill ? 'fill' : 'edit',
+    mode: !task.edit ? 'generate' : rewriteMode(task.fill ? 'fill' : task.swap ? 'swap' : ''),
     ...(source ? { source, ...(selectionGuide ? { selectionGuide } : {}) } : {}),
     references: names, files, referenceNames: task.referenceNames ?? [],
     ...(referenceRoles ? { referenceRoles } : {}),
@@ -1468,7 +1474,7 @@ async function settleTask(task) {
   task.duration = Date.now() - (task.startedAt ?? task.addedAt);
   if (done.length && !task.remembered) {
     task.remembered = true;
-    rememberRun(task.instruction, task.edit, task.duration, task.swap, task.fill);
+    rememberRun(task.instruction, task.edit, task.duration, task.fill ? 'fill' : task.swap ? 'swap' : '');
   }
   const last = task.units.filter(unit => unit.error && unit.state === 'failed').pop();
   task.failure = last ? errorAction(last.error) : undefined;
@@ -1531,16 +1537,14 @@ function openRerun(task) {
   }, { check: false });
   paint();
   const clearer = [];
-  if (!task.swap) {
-    const button = el('sp-action-button', { class: 'chip', title: 'Codex xem ảnh của tác vụ này và viết ý của bạn thành mô tả rõ ràng. Không tạo ảnh.' }, '✨ Viết rõ');
-    const result = el('div', { class: 'rewrite-result' });
-    result.hidden = true;
-    createRewriter({ field, button, result, gather: () => {
-      if (!task.request) throw new Error('Tác vụ này không còn giữ ảnh gốc. Chọn lại vùng rồi chạy mới.');
-      return rewriteRequestOf(task);
-    }, grow: text => { field.style.height = text ? rewriteHeight(field, text, 56) + 'px' : ''; } });
-    clearer.push(result, button);
-  }
+  const button = el('sp-action-button', { class: 'chip', title: 'Codex xem ảnh của tác vụ này và viết ý của bạn thành chỉ dẫn rõ cho model. Không tạo ảnh.' }, '✨ Tối ưu prompt');
+  const result = el('div', { class: 'rewrite-result' });
+  result.hidden = true;
+  createRewriter({ field, button, result, gather: () => {
+    if (!task.request) throw new Error('Tác vụ này không còn giữ ảnh gốc. Chọn lại vùng rồi chạy mới.');
+    return rewriteRequestOf(task);
+  }, grow: text => { field.style.height = text ? rewriteHeight(field, text, 56) + 'px' : ''; } });
+  clearer.push(result, button);
   task.editor = el('div', { class: 'task-rerun' }, field, ...clearer, el('span', { class: 'task-stage' }, 'Model (chọn được nhiều)'), models,
     ...(task.edit ? [el('span', { class: 'task-stage' }, 'Biến thể mỗi model'), counts] : []), actions);
   task.view.root.appendChild(task.editor);
@@ -1558,7 +1562,7 @@ function closeRerun(task) {
 // Every model gets a task of its own, so one that fails or waits does not hold up the others.
 function rerunTask(task, instruction, providers, count) {
   if (!task.request) throw new Error('Tác vụ này không còn giữ ảnh gốc. Chọn lại vùng rồi chạy mới.');
-  if (!instruction && !task.swap && !task.fill) throw new Error(task.edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
+  if (!instruction && !task.fill && !task.swap) throw new Error(task.edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
   const free = taskLimit - tasks.filter(taskActive).length;
   if (providers.length > free) throw new Error('Danh sách chỉ còn chỗ cho ' + Math.max(0, free) + ' tác vụ. Chờ bớt hoặc chọn ít model hơn.');
   // Before anything is spent: the result has to have somewhere to go.
@@ -1709,7 +1713,7 @@ function taskSummary(task) {
 function taskDetails(task) {
   const seconds = value => ((value ?? 0) / 1000).toFixed(1) + ' s';
   const lines = [];
-  if (task.swap) lines.push('Đổi thành: ' + task.swap.name + (task.swap.who ? ' · thay ' + task.swap.who : ''));
+  if (task.swap) lines.push('Đổi thành: ' + task.swap.name);
   if (task.instruction) lines.push('Mô tả: ' + task.instruction);
   task.units.forEach((unit, index) => {
     const name = task.units.length > 1 ? 'Biến thể ' + (index + 1) + ': ' : '';
@@ -1810,70 +1814,68 @@ function loadHistory() {
 }
 
 function historySelectionAction(item) {
-  if (item.swap) return 'swap';
+  if (item.swap || item.action === 'swap') return 'swap';
   if (item.fill || item.expand || (item.edit && !item.prompt.trim())) return 'fill';
   return '';
 }
 
-function rememberRun(prompt, edit, duration, swap, fill = false) {
-  const entry = { prompt, edit, time: Date.now(), duration, swap, ...(fill ? { fill } : {}) };
+// Up to 0.12 a swap was saved as separate choices; now it is one sentence.
+function historyText(item) {
+  if (item.swap) {
+    return 'Thay ' + (item.swap.who || (item.swap.who == null && item.prompt) || 'người này') + ' bằng @' + item.swap.name +
+      (item.swap.mode === 1 ? ', cả trang phục' : '') + (item.swap.who != null && item.prompt ? ', ' + item.prompt : '');
+  }
+  return item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
+}
+
+function rememberRun(prompt, edit, duration, action = '') {
+  const entry = { prompt, edit, time: Date.now(), duration, ...(action === 'fill' ? { fill: true } : action ? { action } : {}) };
   const items = loadHistory().filter(item =>
-    item.prompt !== prompt || item.edit !== edit || item.swap?.key !== swap?.key || item.swap?.mode !== swap?.mode || (item.swap?.who ?? '') !== (swap?.who ?? '') ||
+    historyText(item) !== prompt || item.edit !== edit ||
     historySelectionAction(item) !== historySelectionAction(entry));
   items.unshift(entry);
   localStorage.setItem(historyKey, JSON.stringify(items.slice(0, historyLimit)));
   renderHistory();
 }
 
-let historyExpanded = false;
+let historyOpen = false;
+
+function setHistoryOpen(open) {
+  historyOpen = open;
+  renderHistory();
+}
 
 function renderHistory() {
   const list = byId('recent-prompts');
   list.textContent = '';
-  const items = loadHistory().filter(item => item.edit === editMode);
-  const shown = historyExpanded ? items : items.slice(0, 3);
-  for (const item of shown) {
-    const button = document.createElement('sp-action-button');
-    button.setAttribute('class', 'recent-chip');
-    button.setAttribute('quiet', '');
+  const items = toolsMode ? [] : loadHistory().filter(item => item.edit === editMode);
+  if (!items.length) historyOpen = false;
+  const toggle = byId('recent-toggle');
+  toggle.hidden = !items.length;
+  toggle.setAttribute('aria-expanded', String(historyOpen));
+  list.hidden = !historyOpen;
+  for (const item of historyOpen ? items : []) {
+    const button = plainButton(el('div', { class: 'btn recent-row', role: 'button', tabindex: '0' }));
     const action = historySelectionAction(item);
-    const actionLabel = item.swap ? 'Đổi thành ' + item.swap.name : item.expand ? 'Mở rộng cảnh'
-      : action === 'fill' ? selectionActionLabels.fill : '';
-    const label = [actionLabel, item.swap?.who, item.prompt].filter(Boolean).join(' · ') || 'Điền theo cảnh';
-    const short = label.length > 42 ? label.slice(0, 42) + '…' : label;
+    const actionLabel = item.expand ? 'Mở rộng cảnh'
+      : action === 'fill' ? selectionActionLabels.fill : item.action === 'swap' ? '⇄' : '';
+    const label = [actionLabel, item.swap ? historyText(item) : item.prompt].filter(Boolean).join(' · ') || 'Điền theo cảnh';
     const took = Number.isFinite(item.duration) ? clock(item.duration) + ' · ' : '';
-    button.textContent = '↻ ' + took + short;
+    button.textContent = took + label.replace(/\s+/g, ' ').slice(0, 160);
     const when = new Date(item.time);
     const stamp = String(when.getHours()).padStart(2, '0') + ':' + String(when.getMinutes()).padStart(2, '0');
     button.setAttribute('title', stamp + ' · Dùng lại: ' + label);
     button.disabled = busy;
     button.addEventListener('click', () => {
       if (busy) return;
+      setHistoryOpen(false);
       setSelectionAction(action);
-      if (item.swap) {
-        setSwapScope(item.swap.mode);
-        // Before 0.11 the description itself named the person to replace.
-        showSwapWho(item.swap.who ?? item.prompt);
-        try {
-          selectSwapProfile(item.swap.key);
-        } catch (error) {
-          showStatus(error.message);
-        }
-      }
       promptRewriter.reset();
-      byId('prompt').value = item.swap && item.swap.who == null ? '' : item.expand && item.prompt ? 'Mở rộng cảnh: ' + item.prompt : item.prompt;
+      byId('prompt').value = historyText(item);
       syncPromptHint();
       byId('prompt').focus?.();
     });
     list.appendChild(button);
-  }
-  if (items.length > 3) {
-    const more = document.createElement('sp-action-button');
-    more.setAttribute('class', 'recent-chip');
-    more.setAttribute('quiet', '');
-    more.textContent = historyExpanded ? 'Thu gọn' : 'Thêm ' + (items.length - 3) + '…';
-    more.addEventListener('click', () => { historyExpanded = !historyExpanded; renderHistory(); });
-    list.appendChild(more);
   }
   byId('history-clear').disabled = busy || !loadHistory().length;
 }
@@ -2503,7 +2505,69 @@ let levelOpen = false;
 
 function setLevelOpen(open) {
   levelOpen = open;
+  if (open) optionOpen = null;
   renderLevel();
+  syncOptions();
+}
+
+// ---- Narrow panel: one row of buttons for model, variants and level; a wide one shows every choice ----
+let compact = false;
+let optionOpen = null; // 'provider' or 'variant', only in a narrow panel
+
+const compactLabels = {
+  'restore-selection': ['↺ Vùng chọn cũ', '↺'], 'copy-image': ['⧉ Chép ảnh', '⧉'], 'preview-send': ['Xem ảnh sẽ gửi', '👁'],
+  'add-selection-reference': ['+ Vùng chọn', '+ Vùng'], 'add-document-reference': ['+ Toàn ảnh', '+ Ảnh'], 'add-reference': ['+ Tệp…', '+ Tệp'],
+};
+
+function syncOptions() {
+  const choices = Boolean(account?.antigravity);
+  if (!compact) optionOpen = null;
+  byId('options-row').hidden = !compact || toolsMode;
+  byId('provider-row').hidden = toolsMode || !choices || (compact && optionOpen !== 'provider');
+  byId('variant-row').hidden = toolsMode || (compact && (optionOpen !== 'variant' || !editMode));
+  if (!compact) return;
+  const provider = providerChoices().find(item => item.id === currentProvider());
+  const paint = (id, hidden, open, label, title) => {
+    const node = byId(id);
+    node.hidden = hidden;
+    node.textContent = label + ' ▾';
+    node.setAttribute('title', title);
+    node.setAttribute('aria-expanded', String(open));
+  };
+  paint('provider-toggle', !choices, optionOpen === 'provider', provider?.label ?? providerName(), 'Đổi model ảnh: ' + providerName());
+  paint('variant-toggle', !editMode, optionOpen === 'variant', '×' + variantChoice, 'Số biến thể: ' + variantChoice);
+}
+
+function setOptionOpen(option) {
+  optionOpen = option;
+  levelOpen = false;
+  renderLevel();
+  syncOptions();
+}
+
+// Also when the choice already in use is pressed: it was looked at, and the row closes.
+function closeOnPick(nodes) {
+  for (const node of nodes) node.addEventListener('click', () => { if (optionOpen && !busy) setOptionOpen(null); });
+}
+
+// Two limits, so that it does not flicker while the panel is dragged around one.
+function layoutPanel() {
+  const width = document.body.getBoundingClientRect().width;
+  if (!width) return; // hidden
+  if (!byId('settings-view').hidden) layoutSettings(width);
+  const next = width < (compact ? 380 : 360);
+  if (next === compact) return;
+  compact = next;
+  document.body.setAttribute('data-size', compact ? 'compact' : '');
+  (compact ? byId('options-row') : byId('variant-row')).appendChild(byId('level-toggle'));
+  for (const [id, labels] of Object.entries(compactLabels)) {
+    byId(id).textContent = labels[compact ? 1 : 0];
+    byId(id).setAttribute('aria-label', labels[0]);
+  }
+  paintModeTabs();
+  updateHeader();
+  updatePromptComposer();
+  syncOptions();
 }
 
 function renderLevel() {
@@ -2527,7 +2591,14 @@ function renderLevel() {
   }, { check: false });
 }
 
+for (const option of ['provider', 'variant']) {
+  byId(option + '-toggle').addEventListener('click', () => { if (!busy) setOptionOpen(optionOpen === option ? null : option); });
+}
 const toggleLevel = () => { if (!busy && imageLevels()) setLevelOpen(!levelOpen); };
+byId('recent-toggle').addEventListener('click', () => { if (!busy) setHistoryOpen(!historyOpen); });
+for (const id of ['settings-toggle', 'connect', 'generate', 'edit', 'tools', 'restore-selection', 'copy-image', 'add-selection-reference', 'add-layer-reference',
+  'add-document-reference', 'add-reference', 'fill-action', 'swap-action', 'rewrite', 'preview-send', 'recent-toggle',
+  'provider-toggle', 'variant-toggle']) plainButton(byId(id));
 byId('level-toggle').addEventListener('click', toggleLevel);
 byId('level-toggle').addEventListener('keydown', event => {
   if (event.key !== ' ' && event.key !== 'Enter') return;
@@ -2622,7 +2693,6 @@ function renderReferences() {
     ? 'Có thể chọn ảnh ngay. Dừng rồi mở lại Connector trước khi gửi kèm ảnh.'
     : '';
   syncReferenceControls();
-  renderSwapProfiles();
 }
 
 function loadModels(catalog) {
@@ -2653,35 +2723,39 @@ function updatePresetCount() {
   byId('preset-count').textContent = length + ' / ' + stylePresets.maxStyleLength + ' ký tự';
 }
 
+function paintModeTabs() {
+  const tabs = [['edit', editMode, compact ? 'Sửa vùng' : 'Sửa vùng chọn'], ['generate', !editMode && !toolsMode, 'Tạo ảnh'], ['tools', toolsMode, 'Công cụ']];
+  for (const [id, active, label] of tabs) {
+    byId(id).setAttribute('aria-pressed', String(active));
+    byId(id + '-tab').setAttribute('class', active ? 'mode-tab mode-tab-active' : 'mode-tab');
+    byId(id).textContent = label;
+  }
+}
+
 // Tabs: Sửa vùng chọn (edit), Tạo ảnh, Công cụ (tools: Photoshop-only tools and Codex · Photoshop).
 function setMode(edit, tools = false) {
   editMode = edit && !tools;
   toolsMode = tools;
   edit = editMode;
   if (!edit) setSelectionAction('');
-  const tabs = [['edit', edit, 'Sửa vùng chọn'], ['generate', !edit && !tools, 'Tạo ảnh'], ['tools', tools, 'Công cụ']];
-  for (const [id, active, label] of tabs) {
-    byId(id).setAttribute('aria-pressed', String(active));
-    byId(id + '-tab').setAttribute('class', active ? 'mode-tab mode-tab-active' : 'mode-tab');
-    byId(id).textContent = (active ? '✓ ' : '') + label;
-  }
+  promptRewriter.reset();
+  paintModeTabs();
   updatePromptComposer();
   byId('context-card').hidden = !edit;
   byId('preview-send').hidden = !edit;
   closeSendPreview();
   // A new picture has no variants, but the row still holds the level and the time.
-  byId('variant-row').hidden = tools;
   byId('variant-buttons').hidden = !edit;
   byId('variant-label').textContent = edit ? 'Biến thể' : 'Mức';
   levelOpen = false;
-  byId('provider-row').hidden = tools || !account?.antigravity;
+  optionOpen = null;
+  syncOptions();
   byId('selection-actions').hidden = !edit;
   byId('generation-controls').hidden = edit || tools;
   byId('tools-view').hidden = !tools;
-  for (const id of ['reference-section', 'preset-section', 'recent-prompts']) byId(id).hidden = tools;
+  for (const id of ['reference-section', 'preset-section']) byId(id).hidden = tools;
   if (tools) renderToolsDocument();
-  historyExpanded = false;
-  renderHistory();
+  setHistoryOpen(false);
   updateSubmitLabel();
   refreshSelectionSize();
 }
@@ -2706,7 +2780,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
-    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent), rewrite: Boolean(reply.rewrite),
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent), rewrite: Boolean(reply.rewrite), rewriteSwap: Boolean(reply.rewriteSwap),
     flow: Boolean(reply.flow), chatWeb: Boolean(reply.chatWeb), antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
     parallelImages: reply.parallelImages ?? null,
   };
@@ -2780,7 +2854,9 @@ function updateHeader() {
   }
   else if (!signedIn) { text = 'Codex · Chưa đăng nhập'; next = accountTools ? 'Đăng nhập' : ''; }
   else text = 'Codex · ' + planLabel(account.plan);
-  label.textContent = text;
+  // A narrow header has room for the name; the dot or the button beside it says the rest.
+  label.textContent = compact && connectorState === 'ready' && (signedIn || next) ? text.split(' · ')[0] : text;
+  label.setAttribute('title', text + ' · Mở tài khoản trong Cài đặt');
   byId('connection-dot').setAttribute('data-connected', String(connectorState === 'ready' && signedIn));
   action.textContent = next;
   action.hidden = !next;
@@ -2834,18 +2910,21 @@ function providerChoices() {
 }
 
 function renderProvider() {
-  byId('provider-row').hidden = toolsMode || !account?.antigravity;
   providerButtons = segmentedControl(byId('provider-buttons'), providerChoices(), currentProvider(), id => {
     imageProvider = id;
     localStorage.setItem('ttpq.image-provider', id);
     updateHeader();
     levelOpen = false;
+    optionOpen = null;
     updateSubmitLabel();
     renderVariantButtons();
+    syncOptions();
     if (useAntigravity() && !antigravity?.signedIn) loadAntigravity();
     if (useFlow() && !flow?.signedIn) loadFlow();
     if (useChatWeb() && !chatWeb?.signedIn) loadChatWeb();
   }, { check: false });
+  closeOnPick(providerButtons);
+  syncOptions();
 }
 
 // ---- Google Flow: a Chrome window of its own that the user signs in to ----
@@ -3268,6 +3347,26 @@ async function requestCancel() {
 }
 
 // ---- Settings cards ----
+// A button drawn by the panel (class btn): keyboard, and a writable .disabled that run() can lock it with.
+// .disabled only shows here; what the button does has to check it, or busy.
+function plainButton(node) {
+  let disabled = false;
+  Object.defineProperty(node, 'disabled', {
+    get: () => disabled,
+    set: value => {
+      disabled = Boolean(value);
+      node.setAttribute('aria-disabled', String(disabled));
+      node.setAttribute('tabindex', disabled ? '-1' : '0');
+    },
+  });
+  node.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (!disabled) node.click();
+  });
+  return node;
+}
+
 function el(tag, attributes = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attributes)) {
@@ -3827,9 +3926,9 @@ async function refreshConnection() {
 byId('connect').addEventListener('click', () => connectAction());
 byId('connection').addEventListener('click', () => showSettings(true, connectorState === 'ready' ? providerPage() : 'codex'));
 byId('status-action').addEventListener('click', () => { const action = statusAction; if (action && !busy) action.onClick(); });
-byId('edit').addEventListener('click', () => setMode(true));
-byId('generate').addEventListener('click', () => setMode(false));
-byId('tools').addEventListener('click', () => setMode(false, true));
+byId('edit').addEventListener('click', () => !busy && setMode(true));
+byId('generate').addEventListener('click', () => !busy && setMode(false));
+byId('tools').addEventListener('click', () => !busy && setMode(false, true));
 byId('preview-send').addEventListener('click', () => run(showSendPreview));
 byId('task-clear').addEventListener('click', () => { for (const task of tasks.filter(item => item.settled)) removeTask(task); });
 byId('send-preview-close').addEventListener('click', closeSendPreview);
@@ -3930,7 +4029,6 @@ const settingsTabKey = 'ttpq.settings-tab';
 let settingsTab = settingsTabs.find(tab => tab.id === localStorage.getItem(settingsTabKey))?.id ?? 'accounts';
 let settingsAccount = null; // the provider in use until one is picked
 let settingsShown = '';
-let settingsTimer;
 
 // Where to go for the provider in use: its account page.
 function providerPage() {
@@ -4016,10 +4114,8 @@ function syncSettings() {
 
 // Tabs on top in a narrow panel, at the left in a wide one. Two limits, so that it does not flicker while the
 // panel is dragged around one. Only the accounts change place: the open page keeps its fields and its scroll.
-function layoutSettings() {
+function layoutSettings(width) {
   const body = byId('settings-body');
-  const width = document.body.getBoundingClientRect().width;
-  if (!width) return;
   const layout = body.getAttribute('data-layout');
   const next = width >= (layout === 'column' ? 420 : 440) ? 'column' : 'row';
   if (next === layout) return;
@@ -4043,7 +4139,6 @@ function showSettings(open, page = null) {
   byId('main-view').hidden = open;
   byId('settings-view').hidden = !open;
   document.body.setAttribute('class', open ? 'settings-open' : '');
-  clearInterval(settingsTimer);
   byId('settings-toggle').setAttribute('aria-pressed', String(open));
   if (open && !wasOpen) {
     renderAccount();
@@ -4057,8 +4152,7 @@ function showSettings(open, page = null) {
     return;
   }
   if (!wasOpen) settingsAccount = null;
-  layoutSettings();
-  settingsTimer = setInterval(layoutSettings, 300); // in case UXP does not report a resize of the panel
+  layoutPanel();
   const tab = settingsTabs.find(item => item.pages.includes(page));
   openSettings(tab?.id ?? settingsTab, tab?.id === 'accounts' ? page : undefined);
 }
@@ -4081,7 +4175,7 @@ function afterRender(render) {
 
 byId('settings-toggle').addEventListener('click', () => showSettings(byId('settings-view').hidden));
 byId('settings-back').addEventListener('click', () => showSettings(false));
-window.addEventListener('resize', () => { if (!byId('settings-view').hidden) layoutSettings(); });
+window.addEventListener('resize', layoutPanel);
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || byId('settings-view').hidden) return;
   // Esc belongs to a field, an open menu or a dialog first.
@@ -4157,7 +4251,6 @@ async function loadProfileFolder(folder) {
     profile.search = normalizeProfileName(profile.name);
   }
   profileFolder = folder;
-  renderSwapProfiles();
   byId('profile-folder-status').textContent = folder.name + ' · ' + characterProfiles.length + ' profile';
 }
 
@@ -4166,65 +4259,212 @@ function profileQuery(prompt) {
   const end = Number.isInteger(prompt.selectionStart) ? prompt.selectionStart : value.length;
   const match = /(?:^|[\s(])@([^@\n,;!?()]*)$/.exec(value.slice(0, end));
   if (!match) return null;
-  return { value, end, start: end - match[1].length - 1, query: normalizeProfileName(match[1].trim()) };
+  const query = normalizeProfileName(match[1].trim());
+  // The name is complete and the sentence goes on.
+  if (/\s$/.test(match[1]) && query && mentionNames().some(({ plain }) => plain === query)) return null;
+  return { value, end, start: end - match[1].length - 1, query };
 }
 
-function renderProfileSuggestions() {
+const recentProfilesKey = 'ttpq.swap-recent';
+
+function recentProfiles() {
+  try {
+    const keys = JSON.parse(localStorage.getItem(recentProfilesKey) ?? '[]');
+    return Array.isArray(keys) ? keys : [];
+  } catch {
+    return [];
+  }
+}
+
+// Everything "@name" can stand for: characters already attached first, then the profile folder.
+function mentionNames(refs = references, profiles = characterProfiles) {
+  const names = refs.filter(ref => ref.character).map(ref => ({ name: ref.character, key: ref.key }));
+  for (const profile of profiles) {
+    const key = localFileSystem.getFsUrl(profile.file);
+    if (!names.some(item => item.key === key)) names.push({ name: profile.mention, key, profile });
+  }
+  return names.map(item => ({ ...item, plain: normalizeProfileName(item.name) }));
+}
+
+// "thay … bằng @Lan", "đổi … thành @Lan": the character after these words takes someone's place.
+// "đổi áo thành áo của @Lan" does not match: there the character is only a reference.
+const swapWords = /(?:^|[^a-z])(?:thay|doi|replace|swap)(?![a-z])[^.!?\n]*[^a-z](?:bang|thanh|sang|with)\s+(?:(?:nhan vat|nguoi|(?:khuon |guong )?mat)\s+(?:cua\s+)?)?$/;
+
+// Each "@" of the text with the longest name that fits there, accents optional.
+function mentionsIn(text, names) {
+  const plain = normalizeProfileName(text);
+  const exact = text.normalize('NFC').toLowerCase();
+  const typed = text.split('@').slice(1);
+  const found = [];
+  let count = -1;
+  for (let at = plain.indexOf('@'); at >= 0; at = plain.indexOf('@', at + 1)) {
+    count += 1;
+    if (at && !/[\s(]/.test(plain[at - 1])) continue;
+    const rest = plain.slice(at + 1);
+    const fits = names.filter(item => item.plain && rest.startsWith(item.plain) && !/[a-z0-9]/.test(rest[item.plain.length] ?? ''))
+      .sort((a, b) => b.plain.length - a.plain.length);
+    const longest = fits.filter(item => item.plain.length === fits[0].plain.length);
+    found.push({
+      match: longest.find(item => exact.includes('@' + item.name.normalize('NFC').toLowerCase())) ?? longest[0],
+      swap: swapWords.test(plain.slice(0, at)), typed: /^\S*/.exec(typed[count] ?? '')[0],
+    });
+  }
+  return found;
+}
+
+// Which attached pictures take someone's place: those after "thay … bằng", or else every one named.
+function swapTargets(text, refs) {
+  const mentions = mentionsIn(text, mentionNames(refs, []));
+  const lost = mentions.find(({ match }) => !match);
+  if (lost?.typed) throw new Error('Không có ảnh của nhân vật @' + lost.typed + '. Gõ @ rồi chọn trong danh sách.');
+  if (lost || !mentions.length) throw new Error('Chọn nhân vật thay vào: gõ @ trong ô mô tả rồi chọn trong danh sách.');
+  const said = mentions.filter(({ swap }) => swap);
+  return [...new Set((said.length ? said : mentions).map(({ match }) => refs.findIndex(ref => ref.key === match.key)))];
+}
+
+// The text decides: a name typed by hand or taken from history is attached, and a character that
+// came in through "@" leaves again when the text no longer names it.
+function stillNamed(text) {
+  const plain = normalizeProfileName(text);
+  return references.filter(ref => !ref.fromMention || plain.includes(normalizeProfileName(ref.character)));
+}
+
+function attachMentions(text, checkSwap) {
+  const before = references;
+  try {
+    references = stillNamed(text);
+    for (const { match } of mentionsIn(text, mentionNames())) if (match?.profile) attachProfile(match.profile);
+    if (checkSwap) swapTargets(text, references);
+  } catch (error) {
+    references = before;
+    throw error;
+  } finally {
+    renderReferences();
+  }
+}
+
+function attachProfile(profile) {
+  const key = localFileSystem.getFsUrl(profile.file);
+  const existing = references.find(reference => reference.key === key);
+  if (existing) {
+    existing.character = profile.mention;
+    existing.role = 'subject';
+    renderReferences();
+  } else {
+    addReferences([profile.file], profile.mention);
+    markMention(key);
+  }
+}
+
+function markMention(key) {
+  const added = references.find(reference => reference.key === key);
+  if (added) added.fromMention = true;
+  localStorage.setItem(recentProfilesKey, JSON.stringify([key, ...recentProfiles().filter(item => item !== key)].slice(0, 12)));
+}
+
+// Put "@name" where the user typed "@", after attach() has added its picture.
+function insertMention(range, name, attach) {
+  const prompt = byId('prompt');
+  if (prompt.value !== range.value) return;
+  const suffix = range.value.slice(range.end);
+  const mention = (/[^\s(]$/.test(range.value.slice(0, range.start)) ? ' @' : '@') + name + (suffix.startsWith(' ') ? '' : ' ');
+  const value = range.value.slice(0, range.start) + mention + suffix;
+  if (value.length > promptLimit) throw new Error('Mô tả tối đa ' + promptLimit + ' ký tự.');
+  references = stillNamed(value);
+  attach();
+  renderReferences();
+  prompt.value = value;
+  byId('profile-suggestions').hidden = true;
+  syncSwap();
+  prompt.focus();
+  const caret = range.start + mention.length;
+  prompt.selectionStart = caret;
+  prompt.selectionEnd = caret;
+}
+
+let profilesReadAt = 0;
+
+// opened: where to put the name when the list was opened by the button instead of by "@".
+function renderProfileSuggestions(opened) {
   const list = byId('profile-suggestions');
   list.textContent = '';
   list.hidden = true;
   const prompt = byId('prompt');
-  const range = profileQuery(prompt);
+  const range = opened && opened.value === (prompt.value ?? '') ? opened : profileQuery(prompt);
   if (busy || !range) return;
+  // Pictures added to the folder since last time show up without choosing it again.
+  if (profileFolder && !range.query && Date.now() - profilesReadAt > 3000) {
+    profilesReadAt = Date.now();
+    loadProfileFolder(profileFolder).then(() => renderProfileSuggestions(opened))
+      .catch(error => console.warn('[TTPQ AI Studio] Không đọc lại được thư mục profile:', error));
+  }
 
-  const matches = characterProfiles.filter(profile => profile.search.includes(range.query))
-    .sort((a, b) => a.search.indexOf(range.query) - b.search.indexOf(range.query)).slice(0, 8);
-  for (const profile of matches) {
-    const row = document.createElement('div');
-    row.setAttribute('class', 'profile-option');
-    const option = document.createElement('sp-action-button');
-    option.setAttribute('quiet', '');
-    option.setAttribute('aria-label', profile.file.name);
-    const thumbnail = document.createElement('img');
-    thumbnail.setAttribute('class', 'profile-thumbnail');
-    thumbnail.setAttribute('alt', '');
-    const key = localFileSystem.getFsUrl(profile.file);
-    thumbnail.setAttribute('src', key);
-    option.textContent = profile.mention;
+  const recent = recentProfiles();
+  const rank = item => { const at = recent.indexOf(item.key); return at < 0 ? recent.length : at; };
+  const matches = mentionNames().filter(item => item.plain.includes(range.query))
+    .sort((a, b) => a.plain.indexOf(range.query) - b.plain.indexOf(range.query) || rank(a) - rank(b)).slice(0, 8);
+  for (const { name, key, profile } of matches) {
+    const option = el('sp-action-button', { quiet: '', 'aria-label': profile?.file.name ?? name }, name);
     option.addEventListener('click', () => {
-      if (busy || prompt.value !== range.value) return;
+      if (busy) return;
       try {
-        const suffix = range.value.slice(range.end);
-        const swap = activeSelectionAction === 'swap';
-        const mention = swap ? '' : '@' + profile.mention + (suffix.startsWith(' ') ? '' : ' ');
-        const value = range.value.slice(0, range.start) + mention + suffix;
-        if (value.length > promptLimit) throw new Error('Mô tả tối đa ' + promptLimit + ' ký tự.');
-        const existing = references.find(reference => reference.key === key);
-        if (swap) {
-          selectSwapProfile(key);
-        } else if (existing) {
-          existing.character = profile.mention;
-          existing.role = 'subject';
-          renderReferences();
-        } else {
-          addReferences([profile.file], profile.mention);
-        }
-        prompt.value = value;
-        list.hidden = true;
-        prompt.focus();
-        const caret = range.start + mention.length;
-        prompt.selectionStart = caret;
-        prompt.selectionEnd = caret;
-        byId('status').textContent = 'Đã gắn profile: ' + profile.mention;
+        insertMention(range, name, () => { if (profile) attachProfile(profile); });
+        byId('status').textContent = 'Đã gắn nhân vật: ' + name;
       } catch (error) {
         byId('status').textContent = error.message;
       }
     });
-    row.appendChild(thumbnail);
-    row.appendChild(option);
-    list.appendChild(row);
+    const src = profile ? key : references.find(ref => ref.key === key)?.preview ?? key;
+    list.appendChild(el('div', { class: 'profile-option' }, el('img', { class: 'profile-thumbnail', alt: '', src }), option));
   }
-  list.hidden = !matches.length;
+  const empty = !characterProfiles.length && !matches.length && !/\s/.test(range.query);
+  if (!range.query || empty) {
+    if (empty) list.appendChild(el('p', { class: 'hint' }, 'Chưa có nhân vật. Lấy ảnh từ:'));
+    const source = (label, title, action) => {
+      const button = plainButton(el('div', { class: 'btn chip', role: 'button', tabindex: '0', title }, label));
+      button.addEventListener('click', () => run(() => action(range)));
+      return button;
+    };
+    list.appendChild(el('div', { class: 'chip-row profile-sources' },
+      source('+ Từ máy', 'Chọn ảnh nhân vật PNG hoặc JPG từ máy', mentionFile),
+      source('+ Layer', 'Dùng layer đang chọn trong Photoshop làm ảnh nhân vật', mentionLayer),
+      source('Thư mục…', 'Chọn thư mục chứa ảnh các nhân vật', async () => {
+        const message = await chooseProfileFolder();
+        setTimeout(() => { byId('prompt').focus(); renderProfileSuggestions(range); }, 0);
+        return message;
+      })));
+  }
+  list.hidden = !list.firstChild;
+}
+
+function mentionImage(range, image, key) {
+  const name = image.name.replace(/\.[^.]+$/, '').replace(/@/g, '').trim();
+  insertMention(range, name, () => {
+    references = references.filter(ref => ref.key !== key || !ref.fromMention); // the layer may have changed
+    addReferences([image], name);
+    const added = references.find(ref => ref.key === key);
+    added.character = name;
+    added.role = 'subject';
+    markMention(key);
+    renderReferences();
+  });
+  return 'Đã gắn nhân vật: ' + name;
+}
+
+async function mentionFile(range) {
+  const file = await localFileSystem.getFileForOpening({ types: ['png', 'jpg', 'jpeg'] });
+  return file ? mentionImage(range, file, localFileSystem.getFsUrl(file)) : '';
+}
+
+async function mentionLayer(range) {
+  const image = await core.executeAsModal(async () => {
+    if (!app.documents.length) throw new Error('Mở ảnh có layer nhân vật trong Photoshop trước.');
+    const doc = app.activeDocument;
+    const layers = Array.from(doc.activeLayers);
+    if (layers.length !== 1) throw new Error('Chọn đúng một layer chứa ảnh nhân vật trong bảng Layers.');
+    return captureReference(doc, layers[0]);
+  }, { commandName: 'TTPQ: Đọc ảnh profile' });
+  return mentionImage(range, image, image.key);
 }
 
 async function captureReference(document, layer, region) {
@@ -4303,18 +4543,27 @@ byId('choose-profile-folder').addEventListener('click', () => run(chooseProfileF
 byId('prompt').addEventListener('input', () => {
   if (!(byId('prompt').value ?? '').trim()) promptRewriter.reset();
   renderProfileSuggestions();
+  syncSwap();
 });
 byId('prompt').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !byId('profile-suggestions').hidden) {
+    const first = byId('profile-suggestions').firstChild?.firstChild?.nextSibling;
+    if (first) {
+      event.preventDefault();
+      first.click();
+      return;
+    }
+  }
   if (event.key === 'Escape') byId('profile-suggestions').hidden = true;
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
     if (!busy) run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode));
   }
 });
-byId('add-reference').addEventListener('click', () => run(pickReferences));
-byId('add-layer-reference').addEventListener('click', () => run(() => addPhotoshopReferences(true)));
-byId('add-document-reference').addEventListener('click', () => run(() => addPhotoshopReferences(false)));
-byId('add-selection-reference').addEventListener('click', () => run(() => addPhotoshopReferences(false, true)));
+byId('add-reference').addEventListener('click', () => !byId('add-reference').disabled && run(pickReferences));
+byId('add-layer-reference').addEventListener('click', () => !byId('add-layer-reference').disabled && run(() => addPhotoshopReferences(true)));
+byId('add-document-reference').addEventListener('click', () => !byId('add-document-reference').disabled && run(() => addPhotoshopReferences(false)));
+byId('add-selection-reference').addEventListener('click', () => !byId('add-selection-reference').disabled && run(() => addPhotoshopReferences(false, true)));
 
 function decodeReference(base64, size) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -4364,7 +4613,6 @@ byId('cancel').addEventListener('click', requestCancel);
 // ---- Composer: selection actions, variants, prompt height ----
 const selectionActionLabels = { '': 'Sửa vùng chọn', fill: 'Generative fill', swap: 'Đổi nhân vật' };
 let activeSelectionAction = '';
-let swapProfileKey = '';
 
 const transparentCanvasPrompt = 'Trong ảnh đầu vào, màu xám dùng để biểu thị phần canvas trong suốt.';
 
@@ -4372,273 +4620,43 @@ function selectionEditPrompt(instruction, fill) {
   if (!fill) {
     return 'Chỉ thực hiện thay đổi được mô tả. Giữ nguyên các chi tiết hiện có trong vùng chọn mà yêu cầu không đề cập. ' + instruction;
   }
-  return instruction || 'Điền vùng chọn theo cảnh xung quanh. Nối liền đường nét, bề mặt, phối cảnh, ánh sáng và bóng đổ qua mép vùng chọn. Giữ bố cục và tránh thêm vật thể nổi bật.';
+  if (instruction) return instruction + '\nNối liền đường nét, bề mặt và phối cảnh qua mép vùng chọn.';
+  return 'Điền vùng chọn theo cảnh xung quanh. Nối liền đường nét, bề mặt, phối cảnh, ánh sáng và bóng đổ qua mép vùng chọn. Giữ bố cục và tránh thêm vật thể nổi bật.';
 }
 
 // The profile says who the person is; everything about how they look in this picture comes from the original.
-function characterSwapPrompt({ who, wish, character, number, mode }) {
+function characterSwapPrompt(wish, characters) {
   return [
-    who ? 'Thay nhân vật này trong vùng chỉnh sửa: ' + who + '. Giữ nguyên những người khác.' : 'Thay nhân vật nằm trong vùng chỉnh sửa.',
-    'Nhân vật thay vào: ' + JSON.stringify(character) + ' (Reference ' + number + ').',
-    'Chỉ dùng ảnh profile này để biết nhân vật trông như thế nào, không cắt dán từ nó. Không lấy ánh sáng, bóng đổ, biểu cảm, góc mặt, tư thế, khung hình, phông nền hay độ nét của ảnh profile.',
+    'Đổi nhân vật trong vùng chỉnh sửa theo yêu cầu này: ' + wish.replace(/[.\s]+$/, '') + '.',
+    'Yêu cầu đó quyết định thay ai và thay những gì, và được ưu tiên khi khác với các ý dưới đây. Chỉ thay người được nói tới, giữ nguyên những người khác.',
+    'Nhân vật thay vào: ' + characters.map(({ name, number }) => JSON.stringify(name) + ' (Reference ' + number + ')').join(', ') + '.',
+    'Chỉ dùng ảnh profile để biết nhân vật trông như thế nào, không cắt dán từ nó. Không lấy ánh sáng, bóng đổ, biểu cảm, góc mặt, tư thế, khung hình, phông nền hay độ nét của ảnh profile.',
     'Vẽ lại nhân vật theo đúng góc nhìn của ảnh gốc, giữ nhận dạng của profile: hình dáng khuôn mặt, mắt, lông mày, mũi, miệng, tai, râu, độ tuổi, đường chân tóc, kiểu và màu tóc. Phần không thấy trong profile thì suy ra cho hợp với góc nhìn.',
-    mode === 1
-      ? 'Dùng cả trang phục và phụ kiện đặc trưng thấy trong profile, chỉnh phom áo và nếp vải theo tư thế gốc. Giữ từ ảnh gốc: vị trí và kích thước trong khung hình, động tác, hướng cơ thể, biểu cảm, hướng nhìn và các điểm tiếp xúc với cảnh. Nối lại phần nền lộ ra khi đường bao thay đổi.'
-      : 'Giữ từ ảnh gốc: góc quay, độ nghiêng và kích thước đầu, biểu cảm, hướng nhìn, vị trí cổ, tỷ lệ đầu–thân, tư thế, trang phục và phụ kiện. Nối tự nhiên ở mép tóc, đường hàm và cổ.',
+    'Giữ từ ảnh gốc: góc quay, độ nghiêng và kích thước đầu, biểu cảm, hướng nhìn, vị trí cổ, tỷ lệ đầu–thân, tư thế, động tác và các điểm tiếp xúc với cảnh. Nối tự nhiên ở mép tóc, đường hàm và cổ.',
+    'Trang phục: yêu cầu không nhắc tới thì giữ trang phục và phụ kiện của ảnh gốc. Yêu cầu đổi cả trang phục thì dùng trang phục và phụ kiện đặc trưng trong profile, chỉnh phom áo và nếp vải theo tư thế gốc, và nối lại phần nền lộ ra khi đường bao thay đổi.',
     'Vẽ bằng đúng phong cách của ảnh gốc (ảnh chụp, tranh hoặc truyện), gồm nét, cách lên màu, chất liệu và độ chi tiết, kể cả khi profile có phong cách khác.',
     'Ánh sáng và bóng trên mặt, tóc theo nguồn sáng của cảnh gốc. Màu da liền với phần cổ, tay còn lại của nhân vật.',
     'Giữ các vật thể tiền cảnh đang che nhân vật ở đúng vị trí. Để tóc và đường bao mới nằm gọn trong vùng chỉnh sửa. Xóa viền tóc, áo hoặc phụ kiện cũ còn sót.',
-    wish ? 'Yêu cầu thêm, được ưu tiên khi khác với các ý trên: ' + wish : '',
-  ].filter(Boolean).join(' ');
+  ].join(' ');
 }
 
-function swapName(reference) {
-  return reference.character || reference.name.replace(/\.[^.]+$/, '');
-}
+// A sentence like "thay người này bằng @Lan" switches the mode on by itself, and off again when it
+// goes away. Switched off by hand, it stays off for as long as that sentence is there.
+let swapAuto = false;
+let swapDismissed = false;
 
-// ---- Character picker: one line when closed, a small grid of pictures when open ----
-const swapRecentKey = 'ttpq.swap-recent';
-const swapScopeKey = 'ttpq.swap-scope';
-const swapGridLimit = 30; // every tile decodes a whole picture
-let swapScope = localStorage.getItem(swapScopeKey) === '1' ? 1 : 0;
-let swapScopeButtons = [];
-let swapGridView = '';
-
-function recentSwaps() {
-  try {
-    const keys = JSON.parse(localStorage.getItem(swapRecentKey) ?? '[]');
-    return Array.isArray(keys) ? keys : [];
-  } catch {
-    return [];
-  }
-}
-
-function setSwapScope(scope) {
-  swapScope = scope === 1 ? 1 : 0;
-  swapScopeButtons = segmentedControl(byId('swap-scope'), [
-    { id: 0, label: 'Mặt & tóc', title: 'Giữ trang phục gốc. Khoanh trọn tóc, tai, hàm và chừa một phần cổ để ghép.' },
-    { id: 1, label: 'Cả đồ', title: 'Đổi cả trang phục theo profile. Khoanh hết nhân vật và chừa chỗ cho đường bao mới.' },
-  ], swapScope, choice => {
-    swapScope = choice;
-    localStorage.setItem(swapScopeKey, String(choice));
-  }, { check: false });
-}
-
-function swapWhoText() {
-  return activeSelectionAction === 'swap' ? (byId('swap-who').value ?? '').trim() : '';
-}
-
-// Closing the field also clears it, so nothing unseen is sent.
-function showSwapWho(text) {
-  const open = text != null && text !== '';
-  byId('swap-who').value = text ?? '';
-  setSwapWhoOpen(open);
-}
-
-function setSwapWhoOpen(open) {
-  const swap = activeSelectionAction === 'swap' && editMode && !toolsMode;
-  byId('swap-who').hidden = !swap || !open;
-  byId('swap-who-row').hidden = !swap || !open;
-  byId('swap-who-toggle').hidden = !swap;
-  byId('swap-who-toggle').setAttribute('aria-expanded', String(open));
-  byId('swap-who-toggle').textContent = open ? '✕ Thay ai?' : '＋ Thay ai?';
-}
-
-// Recently used first, then pictures already attached, then the rest of the folder.
-function swapChoices() {
-  const recent = recentSwaps();
-  const choices = new Map(references.map(ref => [ref.key, { id: ref.key, name: swapName(ref), src: ref.preview }]));
-  for (const profile of characterProfiles) {
-    const id = localFileSystem.getFsUrl(profile.file);
-    if (!choices.has(id)) choices.set(id, { id, name: profile.mention, src: id });
-  }
-  const rank = choice => { const at = recent.indexOf(choice.id); return at < 0 ? recent.length : at; };
-  return [...choices.values()].sort((a, b) => rank(a) - rank(b));
-}
-
-function pickSwapChoice(id) {
-  if (busy) return;
-  try {
-    selectSwapProfile(id);
-    showStatus('');
-  } catch (error) {
-    showStatus(error.message);
-  }
-}
-
-function renderSwapProfiles() {
-  const target = references.find(ref => ref.key === swapProfileKey);
-  const preview = byId('swap-preview');
-  preview.hidden = !target?.preview;
-  if (target?.preview && preview.getAttribute('src') !== target.preview) preview.setAttribute('src', target.preview);
-  setText(byId('swap-target-name'), target ? swapName(target) : 'Chọn nhân vật');
-  byId('swap-target').setAttribute('title', target ? swapName(target) + ' · bấm để đổi' : 'Chọn nhân vật thay vào');
-  if (byId('swap-picker').hidden) return;
-
-  const query = normalizeProfileName((byId('swap-search').value ?? '').trim());
-  const all = swapChoices();
-  const found = query ? all.filter(choice => normalizeProfileName(choice.name).includes(query)) : all;
-  const shown = found.slice(0, swapGridLimit);
-  const note = !all.length ? 'Chưa có nhân vật. Chọn thư mục ảnh, hoặc lấy một ảnh từ máy.'
-    : !found.length ? 'Không tìm thấy nhân vật này.'
-      : found.length > shown.length ? 'Đang hiện ' + shown.length + '/' + found.length + '. Gõ tên để tìm nhân vật khác.' : '';
-  setText(byId('swap-note'), note);
-  byId('swap-note').hidden = !note;
-  if (!all.length) showSwapSources(true);
-  // Pictures are slow to load again, so leave the grid alone when nothing changed.
-  const view = JSON.stringify([Boolean(query), target?.key, shown.map(choice => [choice.id, choice.name])]);
-  if (view === swapGridView) return;
-  swapGridView = view;
-  const grid = byId('swap-grid');
-  grid.textContent = '';
-  for (const choice of shown) {
-    const selected = choice.id === target?.key;
-    const tile = el('div', {
-      class: 'swap-tile' + (query ? ' named' : '') + (selected ? ' is-selected' : ''),
-      role: 'option', tabindex: '0', 'aria-selected': String(selected), 'aria-label': choice.name, title: choice.name,
-    }, el('img', { src: choice.src, alt: '' }), query ? el('span', { class: 'swap-tile-name' }, choice.name) : null);
-    tile.addEventListener('click', () => pickSwapChoice(choice.id));
-    tile.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault();
-      pickSwapChoice(choice.id);
-    });
-    grid.appendChild(tile);
-  }
-}
-
-function showSwapSources(open) {
-  byId('swap-sources').hidden = !open;
-  byId('swap-more').setAttribute('aria-expanded', String(open));
-}
-
-function openSwapPicker(open) {
-  byId('swap-picker').hidden = !open;
-  byId('swap-target').setAttribute('aria-expanded', String(open));
-  byId('swap-arrow').textContent = open ? '▴' : '▾';
-  if (!open) return;
-  byId('swap-search').value = '';
-  showSwapSources(false);
-  renderSwapProfiles();
-  // Pictures added to the folder since last time show up without choosing it again.
-  if (profileFolder) loadProfileFolder(profileFolder).catch(error => console.warn('[TTPQ AI Studio] Không đọc lại được thư mục profile:', error));
-}
-
-// Make an image the swap target. One attached only for this purpose replaces the
-// previous one, so an old profile is never sent along as an extra character.
-function useSwapProfile(key, attach) {
-  const before = references;
-  try {
-    references = references.filter(ref => !ref.swapOnly || ref.key === key);
-    if (!references.some(ref => ref.key === key)) {
-      attach();
-      const added = references.find(ref => ref.key === key);
-      if (added) added.swapOnly = true;
-    }
-    swapProfileKey = key;
-    if (key) {
-      localStorage.setItem(swapRecentKey, JSON.stringify([key, ...recentSwaps().filter(item => item !== key)].slice(0, 12)));
-      openSwapPicker(false);
-    }
-  } catch (error) {
-    references = before;
-    throw error;
-  } finally {
-    renderReferences();
-  }
-}
-
-// The swap target must not slip into other requests as a reference: set it aside
-// while another action or mode is active and bring it back on return.
-let parkedSwapReference;
-
-function syncSwapReference(active) {
-  if (!active) {
-    const target = references.find(ref => ref.swapOnly);
-    if (!target) return;
-    parkedSwapReference = target;
-    references = references.filter(ref => !ref.swapOnly);
-    renderReferences();
-  } else if (parkedSwapReference) {
-    const target = parkedSwapReference;
-    parkedSwapReference = undefined;
-    if (references.length < referenceLimit && !references.some(ref => ref.key === target.key)) references.push(target);
-    renderReferences();
-  }
-}
-
-function selectSwapProfile(key) {
-  if (!key || references.some(ref => ref.key === key)) {
-    useSwapProfile(key, () => {});
+function syncSwap() {
+  if (!editMode || toolsMode || activeSelectionAction === 'fill') return;
+  if (mentionsIn(byId('prompt').value ?? '', mentionNames()).some(({ swap }) => swap)) {
+    if (activeSelectionAction || swapDismissed) return;
+    swapAuto = true;
+    switchAction('swap');
     return;
   }
-  const found = characterProfiles.find(item => localFileSystem.getFsUrl(item.file) === key);
-  if (found) {
-    useSwapProfile(key, () => addReferences([found.file], found.mention));
-    return;
-  }
-  useSwapProfile('', () => {});
-  throw new Error('Không còn ảnh profile này. Hãy chọn lại nhân vật.');
+  swapDismissed = false;
+  if (activeSelectionAction === 'swap' && swapAuto) switchAction('');
 }
 
-async function pickSwapProfile() {
-  const file = await localFileSystem.getFileForOpening({ types: ['png', 'jpg', 'jpeg'] });
-  if (!file) return '';
-  const name = file.name.replace(/\.[^.]+$/, '');
-  useSwapProfile(localFileSystem.getFsUrl(file), () => addReferences([file], name));
-  return 'Đã chọn nhân vật: ' + name;
-}
-
-async function pickSwapLayer() {
-  const image = await core.executeAsModal(async () => {
-    if (!app.documents.length) throw new Error('Mở ảnh có layer nhân vật trong Photoshop trước.');
-    const doc = app.activeDocument;
-    const layers = Array.from(doc.activeLayers);
-    if (layers.length !== 1) throw new Error('Chọn đúng một layer chứa ảnh nhân vật trong bảng Layers.');
-    return captureReference(doc, layers[0]);
-  }, { commandName: 'TTPQ: Đọc ảnh profile' });
-  // Read the layer again if it is already the target: it may have changed.
-  const before = references;
-  references = references.filter(ref => ref.key !== image.key || !ref.swapOnly);
-  try {
-    useSwapProfile(image.key, () => addReferences([image]));
-  } catch (error) {
-    references = before;
-    renderReferences();
-    throw error;
-  }
-  return 'Đã chọn nhân vật từ layer: ' + image.name.replace(/\.[^.]+$/, '');
-}
-
-byId('swap-target').addEventListener('click', () => { if (!busy) openSwapPicker(byId('swap-picker').hidden); });
-byId('swap-target').addEventListener('keydown', event => {
-  if (busy || (event.key !== 'Enter' && event.key !== ' ')) return;
-  event.preventDefault();
-  openSwapPicker(byId('swap-picker').hidden);
-});
-byId('swap-search').addEventListener('input', renderSwapProfiles);
-byId('swap-search').addEventListener('keydown', event => {
-  if (event.key === 'Escape') openSwapPicker(false);
-  if (event.key !== 'Enter' || !(byId('swap-search').value ?? '').trim()) return;
-  event.preventDefault();
-  byId('swap-grid').firstChild?.click?.();
-});
-byId('swap-more').addEventListener('click', () => { if (!busy) showSwapSources(byId('swap-sources').hidden); });
-byId('swap-add-file').addEventListener('click', () => run(pickSwapProfile));
-byId('swap-add-layer').addEventListener('click', () => run(pickSwapLayer));
-byId('swap-folder').addEventListener('click', () => run(async () => {
-  const before = profileFolder;
-  const message = await chooseProfileFolder();
-  if (profileFolder !== before && characterProfiles.length) showSwapSources(false);
-  return message;
-}));
-byId('swap-who-toggle').addEventListener('click', () => {
-  if (busy) return;
-  const open = byId('swap-who').hidden;
-  if (!open) byId('swap-who').value = '';
-  setSwapWhoOpen(open);
-  if (open) byId('swap-who').focus?.();
-});
 let variantChoice = 1;
 let variantButtons = [];
 let providerButtons = [];
@@ -4652,7 +4670,7 @@ let flowSize = ['fast', '1k'].find(id => id === localStorage.getItem('ttpq.flow-
 // Tall enough to read the new description without scrolling; UXP has no reliable scrollHeight.
 function rewriteHeight(field, text, least) {
   const perLine = Math.max(20, ((field.getBoundingClientRect?.().width || 270) - 20) / 6.4);
-  return Math.max(least, Math.min(180, Math.ceil(text.length / perLine) * 17 + 18));
+  return Math.max(least, Math.min(180, text.split('\n').reduce((lines, line) => lines + Math.max(1, Math.ceil(line.length / perLine)), 0) * 17 + 18));
 }
 
 let heightBeforeRewrite;
@@ -4668,10 +4686,11 @@ const promptRewriter = createRewriter({
 
 // Stays while the first words are typed: the footer grows upward, so hiding it then would move the field.
 function syncPromptHint() {
-  byId('prompt-hint').hidden = Boolean((byId('prompt').value ?? '').trim());
+  syncSwap();
+  byId('prompt-hint').hidden = activeSelectionAction !== 'swap' && Boolean((byId('prompt').value ?? '').trim());
 }
 // Not while the mouse is still down: the field loses focus on mousedown, and the buttons above it
-// (✨ Viết rõ, Thay ai?) would move before mouseup, so the click that blurred it would miss them.
+// (✨ Tối ưu prompt) would move before mouseup, so the click that blurred it would miss them.
 let hintLater;
 byId('prompt').addEventListener('blur', () => {
   clearTimeout(hintLater);
@@ -4686,43 +4705,58 @@ byId('prompt').addEventListener('blur', () => {
 });
 
 function updatePromptComposer() {
-  const swap = activeSelectionAction === 'swap';
-  promptRewriter.reset();
-  byId('rewrite').hidden = toolsMode || (swap && editMode);
+  byId('rewrite').hidden = toolsMode;
   const fill = activeSelectionAction === 'fill';
-  syncSwapReference(swap && editMode && !toolsMode);
-  setSwapWhoOpen(Boolean(swapWhoText()));
-  byId('prompt-label').textContent = toolsMode ? 'Yêu cầu cho Codex · Photoshop'
-    : !editMode ? 'Mô tả ảnh' : swap ? 'Yêu cầu thêm (không bắt buộc)'
-      : fill ? 'Mô tả nội dung điền (không bắt buộc)' : 'Mô tả chỉnh sửa';
-  byId('prompt-hint').textContent = toolsMode ? 'Ví dụ: gom các layer InpaintKit vào một group'
-    : !editMode ? 'Ví dụ: khung truyện trong sân chùa lúc bình minh'
-      : swap ? 'Ví dụ: cho cười nhẹ, giữ cặp kính'
-        : fill ? 'Để trống để điền theo cảnh xung quanh'
-          : 'Ví dụ: đổi chiếc cốc bên trái sang xanh cobalt';
+  byId('prompt-label').textContent = toolsMode ? (compact ? 'Yêu cầu' : 'Yêu cầu cho Codex · Photoshop')
+    : fill ? (compact ? 'Mô tả (nếu cần)' : 'Mô tả nội dung điền (không bắt buộc)')
+      : compact ? 'Mô tả' : !editMode ? 'Mô tả ảnh' : activeSelectionAction === 'swap' ? 'Thay ai bằng ai' : 'Mô tả chỉnh sửa';
+  byId('prompt-label').setAttribute('title', byId('prompt-label').textContent);
+  paintPromptHint();
   syncPromptHint();
 }
 
+function paintPromptHint() {
+  const hint = byId('prompt-hint');
+  hint.textContent = toolsMode ? 'Ví dụ: gom các layer InpaintKit vào một group'
+    : !editMode ? 'Ví dụ: khung truyện trong sân chùa lúc bình minh'
+      : activeSelectionAction === 'fill' ? 'Để trống để điền theo cảnh xung quanh'
+        : activeSelectionAction === 'swap' ? 'Ví dụ: thay người bên trái bằng @Lan. Đổi cả quần áo thì ghi thêm: cả trang phục.'
+          : 'Ví dụ: đổi chiếc cốc bên trái sang xanh cobalt';
+  hint.setAttribute('class', activeSelectionAction === 'swap' && editMode ? 'hint wrap' : 'hint');
+  hint.setAttribute('title', hint.textContent);
+}
+
 function setSelectionAction(action) {
+  swapAuto = false;
+  promptRewriter.reset();
+  switchAction(action);
+}
+
+function switchAction(action) {
   activeSelectionAction = action;
-  const swap = action === 'swap';
-  byId('character-swap').hidden = !swap;
-  byId('swap-action').setAttribute('aria-expanded', String(swap));
   for (const choice of ['fill', 'swap']) {
-    const button = byId(choice + '-action');
-    button.setAttribute('aria-pressed', String(action === choice));
-    button.setAttribute('data-active', String(action === choice));
+    byId(choice + '-action').setAttribute('aria-pressed', String(action === choice));
+    byId(choice + '-action').setAttribute('data-active', String(action === choice));
   }
   updatePromptComposer();
-  if (swap) openSwapPicker(!references.some(ref => ref.key === swapProfileKey));
   updateSubmitLabel();
 }
 
 for (const action of ['fill', 'swap']) {
   byId(action + '-action').addEventListener('click', () => {
     if (busy) return;
-    setSelectionAction(activeSelectionAction === action ? '' : action);
-    byId('prompt').focus?.();
+    const off = activeSelectionAction === action;
+    swapDismissed = off && action === 'swap';
+    setSelectionAction(off ? '' : action);
+    byId('profile-suggestions').hidden = true;
+    const prompt = byId('prompt');
+    prompt.focus?.();
+    if (off || action !== 'swap') return;
+    const value = prompt.value ?? '';
+    if (!mentionsIn(value, mentionNames()).some(({ match }) => match)) {
+      const open = /(?:^|[\s(])@$/.test(value) ? value.length - 1 : value.length;
+      renderProfileSuggestions({ value, start: open, end: value.length, query: '' });
+    }
   });
 }
 
@@ -4741,8 +4775,12 @@ function renderVariantButtons() {
     id: count, label: String(count), title: count === 1 ? '1 ảnh' : count + ' ảnh · ' + (useFlow() ? 'tạo cùng lúc trong một lượt ' : count + ' lượt ') + providerName(),
   })), variantChoice, count => {
     variantChoice = count;
+    optionOpen = null;
     updateSubmitLabel();
+    syncOptions();
   }, { check: false });
+  closeOnPick(variantButtons);
+  syncOptions();
 }
 
 function setupPromptGrip() {
@@ -4776,7 +4814,6 @@ function setupPromptGrip() {
   grip.addEventListener('dblclick', () => { apply(fallback); localStorage.setItem(key, String(fallback)); });
 }
 
-setSwapScope(swapScope);
 renderVariantButtons();
 renderProvider();
 setupPromptGrip();
@@ -4834,3 +4871,5 @@ run(async () => {
 }).then(() => useChatWeb() ? loadChatWeb() : useFlow() ? loadFlow() : useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
 setInterval(refreshConnection, 15_000);
 setInterval(refreshSelectionSize, 350);
+layoutPanel();
+setInterval(layoutPanel, 350); // in case UXP does not report a resize of the panel

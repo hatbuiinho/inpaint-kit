@@ -17,16 +17,18 @@
       display: flex; flex-direction: column; align-items: stretch; flex-shrink: 0;
       padding: 8px 12px; border-top: 1px solid #41434a; background: #222326;
     }
-    #prompt { box-sizing: border-box; height: 64px; resize: none; }
-    #connection { color: #bfc3cc; font-size: 12px; }
+    /* UXP gives text boxes a margin of their own, which pushed this one out of the panel. */
+    #prompt { box-sizing: border-box; height: 64px; margin: 0 0 4px; resize: none; }
+    #connection { min-width: 0; color: #bfc3cc; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #connection-dot { flex-shrink: 0; }
     .connection-state { min-width: 0; flex: 1; }
     #connection-dot { width: 7px; height: 7px; border-radius: 4px; background: #8c94a2; margin-right: 7px; }
     #connection-dot[data-connected="true"] { background: #71c9aa; }
     .tabs { margin: 12px 0; padding: 3px; border: 1px solid #41434a; border-radius: 8px; background: #2a2b30; }
     .mode-tab { display: flex; flex: 1; min-width: 0; margin: 2px; border-radius: 6px; }
     .mode-tab-active { background: #365587; }
-    .mode-tab sp-action-button { flex: 1; min-width: 0; }
-    .mode-tab sp-action-button[aria-pressed="true"] { border: none; }
+    .mode-tab .btn { flex: 1 1 auto; min-width: 0; padding: 4px 2px; color: #c3c6d0; }
+    .mode-tab-active .btn { color: #fff; font-weight: 700; }
     sp-action-button[aria-pressed="true"] { border: 1px solid #7199ed; border-radius: 5px; }
     .section { margin: 0 0 12px; padding: 10px; border: 1px solid #41434a; border-radius: 8px; background: #292a2f; }
     label, .field-label { display: block; color: #e2e4eb; font-size: 12px; font-weight: 600; margin: 0 0 5px; }
@@ -36,38 +38,18 @@
     sp-dropdown, input, textarea { display: block; width: 100%; }
     #references { display: flex; flex-flow: row wrap; }
     #references:empty { display: none; }
-    #profile-suggestions { max-height: 132px; overflow-y: auto; margin-bottom: 5px; }
+    #profile-suggestions { max-height: 150px; overflow-y: auto; margin-bottom: 5px; }
     .profile-option { display: flex; align-items: center; width: 100%; margin-top: 3px; }
     .profile-thumbnail { width: 32px; height: 32px; object-fit: contain; margin-right: 6px; }
-    #swap-picker[hidden], #swap-sources[hidden], #swap-note[hidden], #swap-preview[hidden], #swap-who[hidden], #swap-who-toggle[hidden] { display: none; }
-    #character-swap { margin-bottom: 6px; }
-    #swap-current, #swap-search-row { display: flex; flex-direction: row; align-items: center; }
-    #swap-target { display: flex; flex: 1; flex-direction: row; align-items: center; min-width: 0; height: 30px; margin-right: 6px; padding: 0 6px 0 3px; border: 1px solid #494b54; border-radius: 6px; background: #2a2b30; cursor: pointer; }
-    #swap-target:hover { border-color: #7199ed; }
-    #swap-preview { flex-shrink: 0; width: 24px; height: 24px; object-fit: cover; object-position: center top; border-radius: 4px; }
-    #swap-target-name { flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
-    #swap-arrow { flex-shrink: 0; font-size: 10px; color: #a9adb8; }
-    #swap-scope { flex-shrink: 0; flex-wrap: nowrap; }
-    #swap-picker { margin-top: 6px; }
-    #swap-search { flex: 1; min-width: 0; width: auto; margin-right: 4px; }
-    #swap-grid { display: flex; flex-flow: row wrap; max-height: 102px; margin-top: 4px; overflow-y: auto; }
-    .swap-tile { width: 46px; margin: 0 4px 4px 0; border: 1px solid #494b54; border-radius: 5px; background: #3b3c43; cursor: pointer; overflow: hidden; }
-    .swap-tile:hover { border-color: #7199ed; }
-    .swap-tile.is-selected { border-color: #4b9cf5; }
-    .swap-tile img { display: block; width: 44px; height: 44px; object-fit: cover; object-position: center top; }
-    .swap-tile.named { width: 80px; }
-    .swap-tile.named img { width: 78px; height: 64px; }
-    .swap-tile-name { display: block; padding: 1px 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; }
     #rewrite[hidden], #rewrite-result[hidden] { display: none; }
     .rewrite-result { display: flex; align-items: flex-start; justify-content: space-between; margin: 3px 0 5px; }
     .rewrite-result[hidden] { display: none; }
     .rewrite-result .hint { flex: 1; margin: 3px 6px 0 0; }
     .rewrite-result .chip { flex-shrink: 0; margin: 0; }
-    #swap-who-row { display: flex; flex-direction: row; align-items: center; margin-bottom: 5px; }
-    #swap-who-row[hidden], #prompt-hint[hidden], #cmyk-custom-label[hidden] { display: none; }
-    #swap-who { box-sizing: border-box; flex: 1; min-width: 0; width: auto; }
+    #prompt-hint[hidden], #cmyk-custom-label[hidden] { display: none; }
     .inline-label { flex-shrink: 0; margin-right: 6px; font-size: 12px; color: #c3c6d0; }
-    #prompt-hint { margin: 2px 0 5px; }
+    #prompt-hint { margin: 2px 0 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #prompt-hint.wrap { white-space: normal; }
     #preview-send[hidden], #send-preview[hidden] { display: none; }
     #send-preview { margin: 8px 0; padding: 8px; border: 1px solid #494b54; border-radius: 6px; }
     #send-preview-images { display: flex; flex-wrap: wrap; }
@@ -87,7 +69,8 @@
     #reference-note:empty, #preset-note:empty, #status:empty { display: none; }
     #status { display: block; max-height: 54px; overflow-y: auto; }
     #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #provider-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
-    #submit { width: 100%; }
+    #submit { flex: 1 1 auto; min-width: 0; }
+    #preview-send { margin-left: 6px; }
     #job-state { display: flex; flex-direction: column; padding: 7px 9px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
     #tasks[hidden], #task-clear[hidden], .task-bar[hidden], .task-details[hidden] { display: none; }
     #tasks { margin-top: 8px; }
@@ -157,8 +140,8 @@
     [data-layout="column"] #settings-accounts { margin: 0 0 4px 8px; }
     .settings-page[hidden], .settings-item[hidden], #settings-body #settings-accounts[hidden] { display: none; }
     /* In Settings only the status line stays below: what was typed and the tasks keep running unseen. */
-    .settings-open #prompt-grip, .settings-open #selection-actions, .settings-open #character-swap, .settings-open #prompt-head, .settings-open #provider-row, .settings-open #variant-row, .settings-open #actions,
-    .settings-open #swap-who-row, .settings-open #prompt, .settings-open #prompt-hint, .settings-open #rewrite-result, .settings-open #profile-suggestions,
+    .settings-open #prompt-grip, .settings-open #selection-actions, .settings-open #prompt-head, .settings-open #provider-row, .settings-open #variant-row, .settings-open #options-row, .settings-open #actions,
+    .settings-open #prompt, .settings-open #prompt-hint, .settings-open #rewrite-result, .settings-open #profile-suggestions,
     .settings-open #recent-prompts, .settings-open #level-picker, .settings-open #send-preview, .settings-open #tasks { display: none; }
     .settings-title { font-size: 14px; font-weight: 700; }
     #context-card { padding: 7px 10px; }
@@ -168,23 +151,49 @@
     .chip-row { display: flex; flex-flow: row wrap; align-items: center; }
     .chip-row:empty { display: none; }
     .chip-row[hidden], #context-card[hidden], #generation-controls[hidden] { display: none; }
+    /* Photoshop's own action buttons have wide padding and wrap their text, which breaks every row of a narrow panel. */
+    .btn { box-sizing: border-box; flex-shrink: 0; padding: 3px 7px; border: 1px solid transparent; border-radius: 6px; color: #d5d8e0; font-size: 12px; line-height: 16px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+    .btn:hover { background: #393b42; color: #fff; }
+    .btn:focus { outline: none; border-color: #86aaf5; }
+    .btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+    .btn[hidden] { display: none; }
     .chip { margin: 0 4px 4px 0; font-size: 11px; }
+    .btn.chip { padding: 4px 8px; border-color: #4a4c55; background: #2f3036; }
+    .btn.chip:hover { border-color: #626571; background: #393b42; }
+    #prompt-head .btn.chip { margin: 0 0 0 4px; }
+    #prompt-head { margin-bottom: 5px; }
+    #prompt-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #recent-toggle[aria-expanded="true"], .btn.option[aria-expanded="true"] { border-color: #7199ed; background: #365587; }
+    /* Narrow panel: model, variants and level are one row of buttons, and each opens its choices below. */
+    #options-row { display: flex; flex-direction: row; align-items: center; margin: 5px 0 6px; }
+    #options-row[hidden] { display: none; }
+    .btn.option { margin-right: 4px; padding: 3px 6px; font-size: 11px; border-color: #494b54; background: #2a2b30; }
+    [data-size="compact"] #provider-label { display: none; }
+    [data-size="compact"] #provider-buttons .seg { padding: 3px 5px; }
+    [data-size="compact"] #provider-buttons .seg:last-child { margin-right: 0; }
+    [data-size="compact"] #reference-sources .btn.chip { padding: 4px 5px; }
+    [data-size="compact"] .tabs { margin: 8px 0; padding: 2px; }
+    [data-size="compact"] .mode-tab { margin: 1px; }
+    [data-size="compact"] .section { margin-bottom: 8px; padding: 8px; }
+    [data-size="compact"] .settings-head { margin: 2px 0 4px -6px; }
+    [data-size="compact"] #preview-send { border-color: #4a4c55; }
     .chip[data-active="true"] { background: #365587; border: 1px solid #7199ed; border-radius: 5px; }
     #reference-sources { margin-top: 2px; }
     #selection-actions { margin-bottom: 3px; }
     #prompt-grip { height: 6px; margin: -4px 30% 6px; border-radius: 3px; cursor: ns-resize; background: #34353b; }
     #prompt-grip:hover { background: #4a4c55; }
-    #recent-prompts { margin-bottom: 2px; }
-    .recent-chip { max-width: 100%; margin: 0 4px 4px 0; font-size: 11px; }
+    #recent-prompts { max-height: 108px; margin: 3px 0 2px; border: 1px solid #41434a; border-radius: 6px; overflow-y: auto; overflow-x: hidden; }
+    #recent-prompts[hidden] { display: none; }
+    .btn.recent-row { display: block; width: 100%; padding: 4px 7px; border-radius: 0; font-size: 11px; text-align: left; }
     #variant-row, #provider-row { margin: 2px 0 6px; }
     #variant-label { flex-shrink: 0; white-space: nowrap; }
     #variant-buttons { flex-shrink: 0; flex-wrap: nowrap; }
-    #variant-buttons[hidden], #level-picker[hidden], #level-arrow[hidden] { display: none; }
+    #variant-buttons[hidden], #level-picker[hidden], #level-arrow[hidden], #level-name:empty { display: none; }
     #variant-buttons .seg { min-width: 26px; padding: 3px 4px; }
     #level-toggle { display: flex; flex: 0 1 auto; flex-direction: row; align-items: center; min-width: 0; margin-left: auto; padding: 3px 0; font-size: 11px; color: #a9adb8; }
     #level-toggle.can-open { padding: 3px 5px; border: 1px solid #494b54; border-radius: 6px; background: #2a2b30; color: #d5d8e0; cursor: pointer; }
     #level-toggle.can-open:hover { border-color: #7199ed; }
-    #level-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 700; }
+    #level-name { flex: 0 1 auto; min-width: 22px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 700; }
     #level-time { flex-shrink: 0; margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
     #level-arrow { flex-shrink: 0; margin-left: 3px; font-size: 10px; }
     #level-picker { margin: 0 0 6px; }
@@ -278,21 +287,21 @@
       <span id="connection-dot" aria-hidden="true"></span>
       <span id="connection" role="button" title="Mở tài khoản và Connector trong Cài đặt">Codex · Đang tìm Connector…</span>
     </div>
-    <sp-action-button id="settings-toggle" quiet aria-pressed="false" title="Model, hòa màu, preset, profile">Cài đặt</sp-action-button>
-    <sp-action-button id="connect" quiet>Kết nối</sp-action-button>
+    <div id="settings-toggle" class="btn" role="button" tabindex="0" aria-pressed="false" title="Model, hòa màu, preset, profile">Cài đặt</div>
+    <div id="connect" class="btn" role="button" tabindex="0">Kết nối</div>
   </header>
   <div id="form-scroll" role="region" aria-label="Biểu mẫu tạo và sửa ảnh" tabindex="0">
     <div id="main-view" class="form-inner">
       <div class="tabs" role="group" aria-label="Chế độ ảnh">
-        <div id="generate-tab" class="mode-tab"><sp-action-button id="generate" quiet aria-pressed="false">Tạo ảnh</sp-action-button></div>
-        <div id="edit-tab" class="mode-tab mode-tab-active"><sp-action-button id="edit" quiet aria-pressed="true">✓ Sửa vùng chọn</sp-action-button></div>
-        <div id="tools-tab" class="mode-tab"><sp-action-button id="tools" quiet aria-pressed="false" title="Công cụ Photoshop và Codex điều khiển Photoshop">Công cụ</sp-action-button></div>
+        <div id="generate-tab" class="mode-tab"><div id="generate" class="btn" role="button" tabindex="0" aria-pressed="false">Tạo ảnh</div></div>
+        <div id="edit-tab" class="mode-tab mode-tab-active"><div id="edit" class="btn" role="button" tabindex="0" aria-pressed="true">Sửa vùng chọn</div></div>
+        <div id="tools-tab" class="mode-tab"><div id="tools" class="btn" role="button" tabindex="0" aria-pressed="false" title="Công cụ Photoshop và Codex điều khiển Photoshop">Công cụ</div></div>
       </div>
       <div id="context-card" class="section">
         <div class="row">
           <span id="document-name">Chưa mở ảnh</span>
-          <sp-action-button id="restore-selection" quiet title="Nạp lại vùng chọn đã gửi lần gần nhất trong tài liệu này">↺ Vùng chọn cũ</sp-action-button>
-          <sp-action-button id="copy-image" quiet title="Chép ảnh đang hiện (gộp các layer đang bật) vào clipboard: vùng chọn nếu có, không thì cả canvas">⧉ Chép ảnh</sp-action-button>
+          <div id="restore-selection" class="btn" role="button" tabindex="0" title="Nạp lại vùng chọn đã gửi lần gần nhất trong tài liệu này">↺ Vùng chọn cũ</div>
+          <div id="copy-image" class="btn" role="button" tabindex="0" title="Chép ảnh đang hiện (gộp các layer đang bật) vào clipboard: vùng chọn nếu có, không thì cả canvas">⧉ Chép ảnh</div>
         </div>
         <p id="selection-size" role="status">Vùng chọn: Chưa có vùng chọn</p>
       </div>
@@ -396,10 +405,10 @@
       <div id="reference-section" class="section">
         <span class="field-label" id="reference-label">Ảnh tham chiếu</span>
         <div id="reference-sources" class="chip-row" role="group" aria-labelledby="reference-label">
-          <sp-action-button id="add-selection-reference" class="chip" title="Lấy phần ảnh trong vùng chọn làm tham chiếu">+ Vùng chọn</sp-action-button>
-          <sp-action-button id="add-layer-reference" class="chip" title="Lấy các layer đang chọn làm tham chiếu">+ Layer</sp-action-button>
-          <sp-action-button id="add-document-reference" class="chip" title="Lấy toàn bộ tài liệu đang mở làm tham chiếu">+ Toàn ảnh</sp-action-button>
-          <sp-action-button id="add-reference" class="chip" title="Chọn tệp PNG hoặc JPG">+ Tệp…</sp-action-button>
+          <div id="add-selection-reference" class="btn chip" role="button" tabindex="0" title="Lấy phần ảnh trong vùng chọn làm tham chiếu">+ Vùng chọn</div>
+          <div id="add-layer-reference" class="btn chip" role="button" tabindex="0" title="Lấy các layer đang chọn làm tham chiếu">+ Layer</div>
+          <div id="add-document-reference" class="btn chip" role="button" tabindex="0" title="Lấy toàn bộ tài liệu đang mở làm tham chiếu">+ Toàn ảnh</div>
+          <div id="add-reference" class="btn chip" role="button" tabindex="0" title="Chọn tệp PNG hoặc JPG">+ Tệp…</div>
         </div>
         <div id="references" aria-labelledby="reference-label"></div>
         <p id="reference-note"></p>
@@ -531,7 +540,7 @@
         <span class="field-label">Profile nhân vật</span>
         <sp-action-button id="choose-profile-folder" quiet>Chọn thư mục profile…</sp-action-button>
         <span id="profile-folder-status" class="field-label"></span>
-        <p class="hint">Gõ @ trong mô tả để gắn profile làm ảnh tham chiếu.</p>
+        <p class="hint">Gõ @tên trong mô tả để dùng nhân vật, ví dụ: thay người bên trái bằng @Lan.</p>
       </div>
       </div>
       <div id="settings-history" class="settings-page" hidden>
@@ -548,48 +557,24 @@
   <div class="panel-footer" role="region" aria-label="Soạn và chạy tác vụ ảnh">
     <div id="prompt-grip" role="separator" aria-orientation="horizontal" aria-label="Kéo lên/xuống để đổi chiều cao ô mô tả" title="Kéo lên/xuống để đổi chiều cao · Nhấp đúp để đặt lại"></div>
     <div id="selection-actions" class="chip-row" role="group" aria-label="Tác vụ nhanh">
-      <sp-action-button id="fill-action" class="chip" aria-pressed="false" title="Generative fill · điền hoặc mở rộng cảnh">✦ Fill</sp-action-button>
-      <sp-action-button id="swap-action" class="chip" aria-pressed="false" aria-expanded="false" aria-controls="character-swap" title="Đổi nhân vật trong vùng chọn">⇄ Nhân vật</sp-action-button>
-    </div>
-    <div id="character-swap" hidden>
-      <div id="swap-current">
-        <div id="swap-target" role="button" tabindex="0" aria-expanded="false" aria-controls="swap-picker" title="Chọn nhân vật thay vào">
-          <img id="swap-preview" alt="" hidden>
-          <span id="swap-target-name">Chọn nhân vật</span>
-          <span id="swap-arrow" aria-hidden="true">▾</span>
-        </div>
-        <div id="swap-scope" class="seg-group compact" role="radiogroup" aria-label="Phạm vi đổi nhân vật"></div>
-      </div>
-      <div id="swap-picker" hidden>
-        <div id="swap-search-row">
-          <span class="inline-label">Tìm</span>
-          <input id="swap-search" type="text" aria-label="Tìm nhân vật">
-          <sp-action-button id="swap-more" class="chip" aria-expanded="false" title="Lấy ảnh từ máy, từ layer, hoặc đổi thư mục nhân vật">＋</sp-action-button>
-        </div>
-        <div id="swap-sources" class="chip-row" hidden>
-          <sp-action-button id="swap-add-file" class="chip" title="Chọn ảnh nhân vật PNG hoặc JPG từ máy">Ảnh từ máy</sp-action-button>
-          <sp-action-button id="swap-add-layer" class="chip" title="Dùng layer đang chọn trong Photoshop làm ảnh nhân vật">Layer</sp-action-button>
-          <sp-action-button id="swap-folder" class="chip" title="Chọn thư mục chứa ảnh các nhân vật">Thư mục…</sp-action-button>
-        </div>
-        <div id="swap-grid" role="listbox" aria-label="Nhân vật"></div>
-        <p id="swap-note" class="hint" hidden></p>
-      </div>
+      <div id="fill-action" class="btn chip" role="button" tabindex="0" aria-pressed="false" title="Generative fill · điền hoặc mở rộng cảnh">✦ Fill</div>
+      <div id="swap-action" class="btn chip" role="button" tabindex="0" aria-pressed="false" title="Đổi nhân vật trong vùng chọn theo ảnh profile. Gõ @ để chọn nhân vật">⇄ Nhân vật</div>
     </div>
     <div id="prompt-head" class="row">
       <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
-      <sp-action-button id="swap-who-toggle" class="chip" aria-expanded="false" aria-controls="swap-who" title="Khi vùng chọn có nhiều người: ghi rõ người cần thay" hidden>＋ Thay ai?</sp-action-button>
-      <sp-action-button id="rewrite" class="chip" title="Codex xem vùng chọn và viết ý của bạn thành mô tả rõ ràng. Không tạo ảnh.">✨ Viết rõ</sp-action-button>
-    </div>
-    <div id="swap-who-row" hidden>
-      <span class="inline-label">Thay</span>
-      <input id="swap-who" type="text" maxlength="200" title="Ví dụ: người ngồi bên trái" aria-label="Người cần thay trong ảnh, ví dụ: người ngồi bên trái" hidden>
+      <div id="rewrite" class="btn chip" role="button" tabindex="0" title="Codex xem ảnh và viết ý của bạn thành chỉ dẫn rõ cho model. Không tạo ảnh.">✨ Tối ưu prompt</div>
+      <div id="recent-toggle" class="btn chip" role="button" tabindex="0" aria-expanded="false" aria-controls="recent-prompts" aria-label="Prompt gần đây" title="Prompt gần đây" hidden>↻ ▾</div>
     </div>
     <!-- No native placeholder in text fields: on Windows UXP lets the user click into it and edit it like real text. -->
     <textarea id="prompt" maxlength="2400" aria-describedby="prompt-hint"></textarea>
     <p id="prompt-hint" class="hint"></p>
     <div id="rewrite-result" class="rewrite-result" hidden></div>
     <div id="profile-suggestions" role="group" aria-label="Gợi ý profile nhân vật" hidden></div>
-    <div id="recent-prompts" class="chip-row" role="group" aria-label="Prompt gần đây"></div>
+    <div id="recent-prompts" role="group" aria-label="Prompt gần đây" hidden></div>
+    <div id="options-row" hidden>
+      <div id="provider-toggle" class="btn option" role="button" tabindex="0" aria-expanded="false" aria-controls="provider-row"></div>
+      <div id="variant-toggle" class="btn option" role="button" tabindex="0" aria-expanded="false" aria-controls="variant-row"></div>
+    </div>
     <div id="provider-row" class="row" hidden>
       <span class="field-label" id="provider-label">Model</span>
       <div id="provider-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="provider-label"></div>
@@ -609,7 +594,7 @@
     </div>
     <div id="actions" class="row">
       <sp-button id="submit" variant="cta" title="⌘/Ctrl + Enter">Sửa vùng chọn</sp-button>
-      <sp-action-button id="preview-send" quiet title="Xem đúng những ảnh sẽ gửi cho model, không tốn lượt tạo ảnh">Xem ảnh sẽ gửi</sp-action-button>
+      <div id="preview-send" class="btn" role="button" tabindex="0" title="Xem đúng những ảnh sẽ gửi cho model, không tốn lượt tạo ảnh">Xem ảnh sẽ gửi</div>
     </div>
     <div id="send-preview" hidden>
       <div class="row">

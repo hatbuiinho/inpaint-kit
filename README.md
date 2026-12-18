@@ -111,7 +111,7 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
 
    Để mở rộng cảnh, tăng kích thước canvas, rồi chọn phần mới và một dải nhỏ sát mép ảnh để nối cảnh. Phần mới có thể là nền trắng, nền màu hoặc trong suốt.
 
-   Để **đổi nhân vật**, bấm **⇄ Nhân vật** rồi chọn ảnh trong bảng: gõ tên để tìm (không cần dấu), nhân vật vừa dùng đứng đầu, chọn xong bảng tự thu lại một dòng. Nút **＋** lấy ảnh từ máy, từ layer đang chọn, hoặc đổi thư mục nhân vật. Chọn **Mặt & tóc** để giữ trang phục gốc, **Cả đồ** để đổi cả trang phục. Ô mô tả là yêu cầu thêm (ví dụ "cho cười nhẹ"), có thể để trống. Vùng chọn có nhiều người thì bấm **＋ Thay ai?** và ghi rõ người cần thay.
+   Để **đổi nhân vật**, khoanh người cần thay, bật **⇄ Nhân vật**, chọn nhân vật trong danh sách rồi viết tự do, ví dụ `thay người bên trái bằng @Lan, cho cười nhẹ`. Vùng chọn có một người thì chỉ cần `@Lan`. Khi chế độ này bật, panel luôn thêm chỉ dẫn kỹ thuật để giữ nhận dạng theo profile và giữ tư thế, ánh sáng, phong cách theo ảnh gốc. Gõ câu dạng "thay … bằng @tên" thì chế độ tự bật; bấm lại nút để tắt. Gõ `@` để hiện danh sách (gõ tên để lọc, không cần dấu; Enter lấy mục đầu; nhân vật vừa dùng đứng trước). Trang phục gốc được giữ, trừ khi câu ghi thêm "cả trang phục". Có thể thay nhiều người trong một câu. Cuối danh sách có nút lấy ảnh từ máy, từ layer đang chọn hoặc đổi thư mục.
 
    **Tùy chọn sửa vùng chọn** (mục ẩn trong panel):
    - **Khớp màu nền**: GPT Image vẽ lại cả vùng cắt nên thường lệch màu. Panel đo độ lệch ở phần nền *ngoài* vùng chọn (phần model lẽ ra phải giữ nguyên), dựng tone curve 3 vùng shadow/mid/highlight cho từng kênh cộng một trường bù ánh sáng mượt, rồi áp lên **toàn bộ** kết quả, kể cả bên trong vùng chọn.
@@ -126,13 +126,13 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
    Layer kết quả giữ toàn bộ vùng cắt đã chỉnh màu, chỉ mask che bớt, nên có thể vẽ mask rộng thêm mà không lộ mép. Mỗi lần sửa, vùng chọn được lưu vào channel `TTPQ · Vùng chọn gần nhất`; nút **↺ Vùng chọn cũ** nạp lại vùng chọn đó. Mục **Gần đây** lưu 8 mô tả gần nhất để dùng lại.
 6. Trong **Tạo ảnh**, chọn tỉ lệ **Tự động**, **Vuông**, **Dọc**, **Ngang** hoặc **Theo canvas đang mở**. Nếu ảnh trả về khác tỉ lệ đã chọn, panel cắt giữa ảnh, không kéo méo. Kết quả có thể mở thành tài liệu riêng hoặc đặt dưới dạng **Smart Object** nhúng vào tài liệu đang mở lúc bấm tạo. Nếu không đặt được, panel giữ ảnh đã tạo trong tài liệu riêng. Dùng **Save As** để lưu. **Hủy** dừng việc chờ ảnh và yêu cầu helper dừng tiến trình Codex; không bảo đảm hoàn lại hạn mức đã sử dụng.
 
-## ✨ Viết rõ
+## ✨ Tối ưu prompt
 
-Gõ ý muốn ngắn (ví dụ "cho áo đẹp hơn") rồi bấm **✨ Viết rõ** cạnh ô mô tả. Codex xem vùng chọn và ảnh tham chiếu, viết lại thành mô tả cụ thể và đặt vào ô; chưa có ảnh nào được tạo. Xem, sửa nếu cần rồi bấm chạy với model bất kỳ.
+Gõ ý muốn ngắn (ví dụ "cho áo đẹp hơn") rồi bấm **✨ Tối ưu prompt** cạnh ô mô tả. Codex xem vùng chọn và ảnh tham chiếu, viết lại thành tối đa ba dòng và đặt vào ô: **Làm** (sửa gì, ở đâu, thành thế nào), **Giữ** (chi tiết dễ bị sửa nhầm), **Tránh** (lỗi dễ gặp); chưa có ảnh nào được tạo. Xem, sửa nếu cần rồi bấm chạy với model bất kỳ.
 
-- Dòng dưới ô ghi Codex đã hiểu thế nào khi ý còn mơ hồ, hoặc báo khi không thấy vật được nhắc tới. **↩ Câu gốc** đổi qua lại giữa câu đã gõ và bản viết rõ.
+- Dòng dưới ô ghi Codex đã hiểu thế nào khi ý còn mơ hồ, hoặc báo khi không thấy vật được nhắc tới. **↩ Câu gốc** đổi qua lại giữa câu đã gõ và bản tối ưu.
 - Thường mất 5–15 giây, đôi khi lâu hơn; bấm **Dừng** để bỏ. Mỗi lần dùng một ít hạn mức Codex, nên cần đăng nhập ChatGPT kể cả khi tạo ảnh bằng model khác.
-- Dùng được cho **Sửa vùng chọn**, **Generative fill**, **Tạo ảnh** và form **✎**. Không có ở **Đổi nhân vật**.
+- Dùng được cho **Sửa vùng chọn**, **Đổi nhân vật**, **Generative fill**, **Tạo ảnh** và form **✎**. Ở Đổi nhân vật, Codex ghi thêm nét nhận dạng thấy trong ảnh profile; cần Connector cùng bản với panel.
 - Phần gọi Codex và lời chỉ dẫn nằm ở `rewrite.mjs`.
 
 ## Chạy nhiều tác vụ ảnh
@@ -173,7 +173,10 @@ lưu preset riêng trên máy; preset tích hợp chỉ là bản nháp để th
 GPT Image hay chất lượng PNG. Panel lấy danh sách và mức effort từ phiên
 Codex đang kết nối, rồi lưu lựa chọn cho lần mở tiếp theo. Model chọn trong
 **Cài đặt**; mức chọn bằng nút cạnh thời gian ước tính, ngay trên nút chạy.
-Nút này đổi theo model ảnh: effort của Codex, mức trả lời của ChatGPT, cỡ ảnh
+Khi panel hẹp, model, số biến thể và mức gộp thành một hàng nút (ví dụ
+**Flow ▾ ×1 ▾ 2K ▾**); bấm nút nào thì các lựa chọn của nút đó hiện bên dưới.
+Nút **↻ ▾** cạnh ô mô tả mở các prompt gần đây.
+Nút mức đổi theo model ảnh: effort của Codex, mức trả lời của ChatGPT, cỡ ảnh
 của Flow (Nano Banana không có mức). Mỗi bên nhớ mức riêng; form **✎** dùng
 mức đang chọn ở đây.
 Trong **+ Tham chiếu**, chọn **Từ layer đang chọn** để chụp một hay nhiều
@@ -188,12 +191,11 @@ Codex khi chạy tác vụ; gỡ khỏi panel không xóa tệp gốc.
 
 Để dùng **profile nhân vật**, đặt ảnh PNG/JPG theo tên nhân vật (ví dụ
 `Tu sĩ An.png`), rồi chọn thư mục trong **Cài đặt → Thư viện → Chọn thư mục profile…** hoặc
-**⇄ Nhân vật → ＋ → Thư mục…**.
-Gõ `@Tu` trong ô mô tả và chọn đúng ảnh trong danh sách gợi ý. Profile
+nút **Thư mục…** ở cuối danh sách `@`.
+Gõ `@Tu` trong ô mô tả và chọn đúng ảnh trong danh sách gợi ý, hoặc gõ đủ tên. Profile
 được thêm vào danh sách tham chiếu với vai trò **Sản phẩm / Nhân vật**
-và dùng chung giới hạn 4 ảnh; gỡ thẻ nếu không muốn gửi profile. Panel
-nhớ thư mục cho lần mở sau. Ảnh mới thêm vào thư mục tự hiện khi mở bảng
-chọn nhân vật.
+và dùng chung giới hạn 4 ảnh; xóa tên khỏi mô tả thì profile không được gửi nữa. Panel
+nhớ thư mục cho lần mở sau. Ảnh mới thêm vào thư mục tự hiện khi gõ `@`.
 Ảnh sửa được gửi đến Codex dưới dạng crop có ngữ cảnh. **Bản đồ vùng chọn**
 (mặc định bật) gửi thêm ảnh đen trắng cùng khung để model nhận ra vùng chỉnh,
 kể cả vùng rời nhau. Đây là chỉ dẫn vị trí, không phải mask ghép:

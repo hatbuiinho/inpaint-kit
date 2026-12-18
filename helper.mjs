@@ -328,6 +328,7 @@ async function statusReply(request, account) {
     clipboard: true,
     photoshopAgent: true,
     rewrite: true,
+    rewriteSwap: true,
     antigravity: true,
     antigravityInstall: true,
     flow: true,
