@@ -1,5 +1,85 @@
 # Thay đổi
 
+## 0.12.6
+- Phát hành TTPQ Dàn trang cho InDesign dưới dạng CCX riêng. Tab **Cập nhật** kiểm tra và cài phiên bản mới qua Connector; nếu Adobe chưa cài được, có thể mở bộ cài thủ công.
+- TTPQ Dàn trang tách lựa chọn suy nghĩ (Codex hoặc Claude) và tạo ảnh (Codex hoặc Flow). Có thể cài, đăng nhập và chọn model, effort của Claude ngay trong panel.
+
+## 0.12.5
+- Vùng chọn dài được vẽ nét hơn: ảnh gửi đi giữ hình dạng vùng chọn thay vì luôn đệm thành hình vuông. Codex và ChatGPT nhận từ 1:3 đến 3:1, Flow nhận các tỉ lệ ngang đến 8:1 (cần khởi động lại Connector bản mới). Flow với vùng dọc và Antigravity vẫn gửi vuông.
+- Panel nới vùng cắt bằng ảnh thật trước, chỉ đệm màu khi canvas không đủ. Ảnh trả về sai tỉ lệ không được ghép, để tránh méo.
+- Thanh **Ngữ cảnh** kéo được xuống 5% cho vùng chọn rất lớn. Plugin vẫn chỉ tự giảm đến 20%.
+- Ngữ cảnh tính theo cạnh dài và bằng nhau ở bốn phía; panel ghi mức dùng thật ("50% → dùng 20%") kèm lý do, ảnh xem trước đang mở tự cập nhật khi kéo thanh; gợi ý Flow 2K cho vùng ngang dài hơn 3:1, và báo khi vùng chọn phủ chỗ Flow đóng dấu.
+- Sửa nút **Mở Connector** trên macOS báo `Extension "" is not accepted…` và không mở được.
+- macOS: Connector mở ẩn, không hiện hộp thoại hay biểu tượng trên Dock. Mở ứng dụng TTPQ Connector lần nữa khi nó đang chạy thì mới hiện hộp thoại có nút Dừng. Cần chạy lại bộ cài để có phần này.
+- Connector biết chia trang và dịch kịch bản Việt sang Anh cho panel InDesign TTPQ Dàn trang (bản thử), với model và effort tùy chọn.
+- TTPQ Dàn trang: AI đọc được kịch bản cả tập để hiểu chương đang làm, so các đoạn để chọn cảnh then chốt thay vì theo tỷ lệ hình cố định, và đề xuất chương trọng điểm. Thêm 6 kiểu trang (tổng 13) và nền tối riêng cho từng trang.
+- TTPQ Dàn trang nhắc khi nhịp trang đơn điệu: 3 trang đôi liền cùng một template, hoặc 4 trang đôi liền dày chữ.
+- TTPQ Dàn trang có nút kiểm **Độ nét tranh** cho file chương đang mở: báo tranh thiếu dpi, tranh đã phóng to nên thiếu chi tiết dù file vẫn đủ 300 dpi, hình tạm chưa thay, link mất hoặc cũ.
+- TTPQ Dàn trang vẽ tranh ngay trong từng trang đôi: 4 phương án nháp kèm chữ thật để chọn, bản đẹp, đặt vào PSD thành layer mới và cho chữ ôm theo nhân vật. Xem lớn từng phương án, cả 4 cạnh nhau hoặc bản đẹp bằng ứng dụng xem ảnh của máy. Bốn phương án tìm khoảnh khắc đáng nhớ của đoạn truyện thay vì diễn lại lời văn.
+- TTPQ Dàn trang: ô **Prompt hình** để tự viết prompt, nút **Tối ưu prompt**, xem và sửa 4 ý tưởng trước khi vẽ, vẽ thẳng bản đẹp, xem prompt đầy đủ.
+- TTPQ Dàn trang đánh mã `T54_C1.01` (tập 54, chương 1, hình 1) thay cho `T54_A01`. Chương mã cũ vẫn mở được.
+- TTPQ Dàn trang có nút **Dừng** Connector ở đầu panel, hỏi lại khi còn việc đang chạy.
+- TTPQ Dàn trang đọc **Storyboard…** (file Word kịch bản hình ảnh): chia trang theo các thẻ hình, điền sẵn Prompt hình, báo thẻ chưa có trang.
+- TTPQ Dàn trang: tỳ kheo, tỳ kheo ni luôn được vẽ cạo tóc, không trang sức. Sửa lỗi 4 hình nháp bị cắt lệch khi nền trời gần trắng.
+- TTPQ Dàn trang mở lại được chương đã làm hoặc nhận từ người khác (**Nhận thư mục chương…**, **Nhận file kế hoạch…**), **Xuất kế hoạch** và **Đóng gói chương**. Dàn lại mang theo tranh đã vẽ.
+- TTPQ Dàn trang tạo ảnh được bằng **Google Flow** (Nano Banana 3, 1K hoặc 2K), chọn và thiết lập trong **Cài đặt › Tạo ảnh**. Dùng chung cửa sổ Chrome và tài khoản Flow với panel Photoshop.
+- TTPQ Dàn trang: **Vẽ cả chương** vẽ nhiều trang đôi cùng lúc, 4 nháp mỗi trang hoặc bản đẹp. Connector chạy được 3 lượt Flow song song, mỗi lượt một tab và một dự án riêng.
+- TTPQ Dàn trang: Flow được mở và cài đặt sẵn trong lúc AI nghĩ ý tưởng. Dòng trạng thái báo đúng từng bước: chờ lượt, chuẩn bị Flow, gửi ảnh, vẽ, tải về.
+- TTPQ Dàn trang: chữ chạy tránh đúng đường viền nhân vật trong bản đẹp, kể cả khi nhân vật đứng giữa cột (macOS nhận diện ngay trên máy; Windows nhờ Codex nhìn tranh, mỗi bản đẹp một lần). Thiếu chỗ thì khung chữ tự nhích lên và nới nhẹ; không đủ chỗ thì báo rõ và có nút vẽ lại. Tranh đã đặt: bấm **Cho chữ ôm lại theo tranh**.
+- TTPQ Dàn trang: trang đôi đã có tranh thì tranh và các nút sửa tranh lên đầu thẻ, phần còn lại thu thành từng dòng. Đặt vào trang rồi thì thẻ tách thành **Hình** và **Nội dung**: hai tab khi panel hẹp, hai cột khi panel rộng. Có nút sang trang chưa đặt tranh tiếp theo.
+- TTPQ Dàn trang: **Vẽ thẳng bản đẹp** xếp sẵn nhân vật vào phần trang còn trống rồi mới vẽ. Sơ đồ gửi đi có bóng từng người đúng chỗ, đúng cỡ; nút **Xem bố cục trước** cho xem trước, không tốn lượt vẽ. Bốn phương án cũng có bóng người trong sơ đồ.
+- TTPQ Dàn trang: nút **Vẽ lại với góc máy khác** giữ khoảnh khắc, tìm một signature shot giàu cảm xúc vừa phần trang trống; mỗi lần bấm là một cảnh khác. Vẽ bản đẹp từ nháp gửi kèm sơ đồ trang khi còn chỗ trong 4 ảnh.
+- TTPQ Dàn trang có màn **Cài đặt** riêng: Model, Tạo ảnh, Thư viện. Chọn, sửa, thêm **Style Preset** và chọn thư mục profile ngay trong panel; preset sửa ở InDesign hay Photoshop thì panel kia cũng nhận. Từng trang đôi vẫn chọn được style riêng.
+- TTPQ Dàn trang: sửa tranh trong Photoshop ở bất kỳ vùng nào, lưu PSD rồi bấm **Cho chữ ôm lại theo tranh**: panel đọc PSD đã sửa, chỉ cho chữ chạy lại ở trang có thay đổi gần chữ, trang kia giữ nguyên. Trước đây chữ vẫn chạy theo tranh AI gốc. Cần Connector bản mới.
+- TTPQ Dàn trang: mỗi nhân vật trong hình là **Chính** (gửi ảnh profile) hoặc **Phụ** (chỉ mô tả bằng chữ, không chiếm chỗ ảnh). Mô tả ngoại hình dùng chung cho cả chương. Khi quá 4 ảnh, Đức Phật được giữ trước.
+- TTPQ Dàn trang: đặt được tranh vào PSD có vùng chọn do panel Photoshop lưu; vùng chọn được giữ lại.
+- TTPQ Dàn trang: nút **Sửa trong Photoshop** mở PSD của trang; panel Photoshop chọn sẵn vùng lỗi, đặt đường gióng ở khung chữ và điền mô tả, bạn xem lại rồi chạy. Cần cài lại Connector và cả hai panel.
+- TTPQ Dàn trang: **Đạo diễn cả chương** giao cỡ cảnh, góc máy, ánh sáng, cảm xúc cho từng trang đôi và báo chỗ lặp. Không tốn lượt vẽ.
+- TTPQ Dàn trang: thẻ storyboard hiện đủ từng mục và sửa được ngay trong kế hoạch, Prompt hình đổi theo. Đọc thêm mục **⑦ Nối cảnh** cho **Đạo diễn cả chương**; chương đã mở từ trước cần chọn lại file Word để có mục này.
+- TTPQ Dàn trang: **Phác thô** vẽ 4 trang khác nhau trong một lượt, có chữ thật, rồi duyệt cả chương ở **Duyệt storyboard** trước khi vẽ bản đẹp. Bấm vào thẻ để tới trang đó trong InDesign, bấm **Mở** để cuộn tới trang đôi trong panel.
+- TTPQ Dàn trang: đặt được phác thô vào PSD và InDesign để xem tổng thể cả chương khi duyệt storyboard. Bản đẹp đặt sau thay phác; **Độ nét tranh** báo trang nào mới là phác. Cần cài lại Connector.
+- TTPQ Dàn trang: khung ghi chú hình tự dời ra bên trái trang đôi khi đặt tranh hoặc phác. Tắt được ở **Cài đặt › Tạo ảnh**, nơi có cả nút dời ngay cả chương.
+- TTPQ Dàn trang: thẻ **Chương đang làm** ở đầu panel liệt kê các chương, tiến độ và giờ lưu; bấm **Mở** để chuyển chương, quay lại thì còn nguyên trang đang mở, ý muốn, storyboard, kịch bản cả tập và phong cách. File InDesign còn chỗ chưa lưu thì panel hỏi trước. **Xem thư mục** mở nơi lưu trong Finder.
+- TTPQ Dàn trang: chương mới chia trang, chưa dàn, cũng có thư mục riêng và tự lưu. Dàn trang dùng luôn thư mục đó; Chia lại tạo bản mới, kế hoạch cũ mở lại được.
+- TTPQ Dàn trang: chia trang theo cách mới. AI chỉ đọc truyện: đoạn nào liền ý, chỗ nào nên ngắt, khoảnh khắc nào đáng vẽ. Panel so mọi cách ngắt trang của cả chương bằng chữ đã đo rồi lấy cách tốt nhất: thẻ ưu tiên A nào cũng có hình, cảnh quan trọng đủ chỗ, không cắt giữa lời dẫn và lời thoại. **Chia nháp** khi có storyboard cũng chia theo thẻ. Trang báo cảnh quan trọng thiếu chỗ có nút **Đưa hình sang trang riêng**.
+- TTPQ Dàn trang: kiểu **Chữ trên nền cảnh** được thay bằng **Chữ trên nền tĩnh**, không có người, chỉ cho trang nhiều chữ cạnh một trang hình cùng nơi, cùng giờ. Nền vẽ nối màu và ánh sáng từ tranh bên cạnh. Thẻ storyboard không còn vào kiểu này. Chương đã dàn bằng kiểu cũ giữ nguyên.
+- TTPQ Dàn trang: tách lỗi phải sửa (viền đỏ) và gợi ý về nhịp trang, gợi ý có nút **Giữ như vậy**. Nhịp được xét theo cỡ hình và cỡ cảnh thay vì tên kiểu trang. Thêm kiểu **Một cảnh rộng, chữ dưới** (bản thử, chọn tay). Cần mở lại Connector.
+- TTPQ Dàn trang: **So le** và **Hai cảnh** nhận hai thẻ storyboard. AI chỉ ra các cặp cảnh có quan hệ, hoặc ghép bằng tay ở thẻ; mỗi cảnh vẽ riêng một trang rồi ghép, vẽ lại từng cảnh được. Cần mở lại Connector bản mới.
+- TTPQ Dàn trang: trong lúc AI đang vẽ hoặc phác, vẫn bấm được các nút chỉ để xem: **Tới trang**, **Xem lớn**, **Chỉ xem tranh**, **Mở**, lật danh sách duyệt. Nút khác bấm lúc này thì panel báo lý do thay vì im lặng.
+- TTPQ Dàn trang: sửa lỗi phác thô bị lẫn một phần hình của trang khác khi AI chia tờ bốn hình không đều. Hình cao quá thì cắt bớt phía ít nét (thường là trời) thay vì cắt đều; hình bị cắt nhiều có cảnh báo. Cần mở lại Connector bản mới.
+- TTPQ Dàn trang: phác thô chạm chữ thì chữ chạy tránh nhân vật trước; chưa đủ chỗ mới hạ hình, và chỉ hạ ít nhất có thể (không quá khoảng 5% trang). Vẫn không được thì giữ nguyên hình và báo **Cần xem lại**. Cỡ cảnh của thẻ luôn được giữ. Kế hoạch trang gợi ý khi chữ dài làm hình chỉ còn một dải thấp.
+- TTPQ Dàn trang: nền rối dưới chữ không còn chặn việc hạ phác và cho chữ chạy tránh, chỉ hiện nhắc để bản đẹp vẽ nền yên hơn. Nút **Dịch hình, chạy lại chữ** áp dụng cho phác đã vẽ, không tốn lượt vẽ.
+- TTPQ Dàn trang: phác đặt vào PSD là layer nguyên vẹn, dịch xuống chỉ đổi vị trí layer, phần ngoài trang không bị cắt. Dưới nó có layer **Phác thô, nền bù tạm**. Dịch, thu nhỏ hoặc sửa phác trong Photoshop rồi lưu, bấm **Cho chữ ôm lại theo PSD**; bản đẹp vẽ từ hình đã chỉnh. Cần mở lại Connector bản mới.
+- TTPQ Dàn trang: sau khi dàn vẫn đổi được kiểu trang bằng cách bấm vào dòng **Kiểu trang**, rồi **Dàn lại trang này** ngay trong file InDesign đang có. Chỉ trang đã đổi được dựng lại, tranh đã vẽ giữ nguyên, bản trước lưu ở `ve/…-truoc-dan-lai.indd`. Thêm hoặc bớt trang đôi thì vẫn dàn lại cả chương vào thư mục mới.
+- TTPQ Dàn trang: kiểu **Nhân vật lớn** và **Nhân vật hai góc** chỉ được chọn khi chữ đủ dài để ôm nhân vật. Trang nhiều chữ có một hai người thì ưu tiên kiểu này thay vì ép hình xuống dải thấp; cảnh quan trọng vẫn dành trang rộng. Trang đã chia mà chữ ngắn thì có gợi ý kèm nút **Đổi sang Một cảnh rộng**.
+- TTPQ Dàn trang: chọn **Nhân vật lớn** hoặc **Nhân vật hai góc** thì AI được dặn vẽ người đứng gần và lớn ở giữa hoặc hai mép ngoài, chừa chỗ cho chữ chạy quanh. Thẻ storyboard ghi toàn cảnh hay đặc tả thì giữ nguyên cỡ cảnh, panel nhắc đổi kiểu trang.
+- TTPQ Dàn trang: cuộn xuống trong một trang đôi đang mở thì đầu thẻ (số trang, kiểu trang, **Tới trang**) vẫn đứng ở trên cùng. Bấm vào để thu gọn trang.
+- TTPQ Dàn trang: trang **Hai cảnh** và **So le** có bước phác thô: cả hai cảnh trong một lượt vẽ, không khung, hòa vào một nền chung có chữ thật nằm trên để duyệt. Phác lại được riêng một cảnh. Bản đẹp vẽ từng cảnh theo phác đó.
+- TTPQ Dàn trang: hình nhỏ ở đầu thẻ đổi thành tranh của trang (bản đẹp, chưa có thì phác), vạch chữ mờ đè lên. Trang đã sửa mà chưa dàn lại thì trở về hình kiểu trang.
+- TTPQ Dàn trang: đặt riêng các phác **đã duyệt** vào PSD, cho cả chương hoặc từng trang đôi.
+- TTPQ Dàn trang: phác mới đặt được vào PSD đã lưu trong Photoshop. Phác thành layer trên cùng, các layer cũ vẫn còn ở dưới.
+- TTPQ Dàn trang: sửa lỗi **Object is invalid** khi phác hoặc vẽ lại trang có chữ né nhân vật ở hai chỗ trên cùng một trang.
+- TTPQ Dàn trang: phác và nháp tránh gáy sách tốt hơn. Sơ đồ gửi AI có dải gáy cho từng trang; mặt, tay, thân người và vật quan trọng tránh 10 mm mỗi bên gáy, người được đặt cách thêm 5 mm, ai lấn vào thì được đẩy ra. Kiểu **Nhân vật lớn** vẫn cho vai qua gáy. Cần mở lại Connector.
+- TTPQ Dàn trang: kiểu **Nhân vật lớn** đặt mặt và tay trọn trên một trang, hai người thì mỗi người một trang. Bố cục xếp theo quy tắc cũ được xếp lại ở lần phác tới. Cần mở lại Connector.
+- TTPQ Dàn trang: mỗi trang đôi có **Phác thô trang này** / **Phác lại trang này**, kèm ô ghi chỗ muốn đổi cho lần phác tới. Phác một trang được vẽ trọn cả tờ, nét gấp đôi mỗi chiều so với ô trong tờ 4 trang.
+- TTPQ Dàn trang: trang đôi gọn lại còn một hàng nút cho bước kế tiếp và ba tab **Hình**, **Prompt**, **Trang**; các cách vẽ ít dùng nằm trong **Cách khác…**. Đầu trang dính có cả ba tab. Panel cập nhật không làm nhảy trang hay mất con trỏ khi đang gõ.
+- TTPQ Dàn trang: ảnh profile gán sai có nút **Bỏ ảnh** cho cả chương, AI vẽ nhân vật theo mô tả bằng chữ. Mục **Nhân vật chưa có ảnh** gom các nhân vật này để viết ngoại hình dùng chung, **Gắn ảnh…** khi đã có profile, hoặc **Tìm lại trong thư mục profile** để tự gắn ảnh đúng tên.
+- TTPQ Dàn trang: ảnh nhân vật không còn bị chọn chỉ vì trùng chữ chung như "trẻ", "thị". Ảnh khớp một phần, không khớp hoặc có nhiều ảnh cùng tên thì panel cảnh báo trước khi vẽ; bấm **Đúng** hoặc **Đổi** một lần là áp dụng cho cả chương.
+- TTPQ Dàn trang: ô **Tinh thần chương** ở phần **Vẽ cả chương**, tối đa 300 ký tự, lưu theo chương và gửi kèm mọi bước đạo diễn, viết prompt, dàn cảnh, phác và vẽ đẹp. Prompt riêng của từng trang vẫn được ưu tiên. **Đạo diễn cả chương** hiện thêm mạch cảm xúc mà AI đọc được. Cần mở lại Connector bản mới.
+- TTPQ Dàn trang: hình giữ đúng cỡ cảnh của thẻ (cận, trung, toàn); thiếu chỗ thì mép dưới trang cắt bớt người thay vì thu nhỏ cả cảnh. Nền chữ là vách, trời hoặc mưa của chính cảnh đó, không còn mảng màu phẳng. Không tự thêm tháp, chùa, tượng mà thẻ không nhắc.
+- TTPQ Dàn trang: phác thô được hạ xuống để chừa chữ không còn dải sọc ở mép trên. Cần cài lại Connector.
+- TTPQ Dàn trang: phần Kịch bản có nhãn chức năng cho từng ô.
+- TTPQ Dàn trang: **Duyệt tranh** có **Kiểm lỗi** bằng AI (mặt, tay, nhân vật, tóc tu sĩ, chữ và dấu lạ), duyệt in từng trang và đặt mọi trang đã duyệt cùng lúc.
+- TTPQ Dàn trang: thêm 4 kiểu trang theo tập 53, chọn bằng tay: **Hai cảnh, nhân vật lớn**, **So le ngược**, **Hai cảnh, chữ dưới**, **Nhân vật một góc**. Chọn được nhân vật lớn đứng ở trang nào. Bỏ kiểu **Ba cảnh nhỏ**; chương cũ đang dùng vẫn mở được. Cần khởi động lại Connector.
+- TTPQ Dàn trang: **Cài đặt › Tài khoản** hiện hạn mức Codex đã dùng và giờ đặt lại, có nút **Làm mới**.
+- TTPQ Dàn trang: hình không còn đẩy mất chữ khỏi trang. Nhân vật to quá thì chữ hiện đủ, nằm đè lên hình; trang báo “Thiếu chỗ cho chữ, cần phác lại” và không tự được đặt vào PSD khi chạy cả chương.
+- TTPQ Dàn trang: chữ chỉ tránh người, không tránh cổng, hàng rào hay cây phía sau.
+- TTPQ Dàn trang: phác lại trang thiếu chỗ chữ thì panel tự dặn AI vẽ nhân vật nhỏ lại.
+- TTPQ Dàn trang: kiểu có nhân vật lớn chỉ tự chọn khi chữ cao tối đa 340 pt; chọn tay cho trang dài hơn thì có gợi ý.
+- TTPQ Dàn trang: khi InDesign đang mở hộp thoại, panel chờ bạn đóng rồi tự làm tiếp, không báo lỗi cả nhóm trang.
+- TTPQ Dàn trang: hình AI đã vẽ xong mà bước sau bị lỗi thì lần bấm sau dùng lại, không tốn thêm lượt (prompt, chữ và ảnh tham chiếu phải còn như cũ).
+- TTPQ Dàn trang: sửa lỗi kiểu **So le**: lời dặn AI ở trang trái bảo chừa trống phía trên, trong khi hình nằm ở đó.
+
 ## 0.12.4
 - **Khớp độ nét** (mặc định bật): phần sửa không còn mềm hơn hẳn hình xung quanh. Panel so độ nét của nền ở ảnh gốc và ảnh trả về, ưu tiên phần sát vùng chọn, rồi làm nét hoặc làm mềm phần sửa cho gần bằng, không tạo viền sáng.
 - Vùng chọn lớn được vẽ nét hơn: ngữ cảnh tự giảm khi vùng cắt lớn hơn ảnh model trả về, và Flow 2K nhận ảnh gốc đến 2048 px thay vì 1024 px.

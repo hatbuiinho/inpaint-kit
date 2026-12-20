@@ -3,17 +3,25 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { withCodex, newThread, requireChatGPT, listImageWorkflowModels } from './codex.mjs';
+import { claudeInfo, claudeInstall, claudeLogin, claudeOptions } from './claude.mjs';
 import {
   appDir, codexExecArgs, codexPackage, installInfo, isVersion, nodeSatisfies, npmCli, productVersion, readCodexConfig,
   root, verifiedCodexVersion, writeCodexConfig,
 } from './connector-config.mjs';
-import { appInfo, appRollback, appUpdate, diagnostics, photoshopRestart, pluginInstall, pluginState } from './updater.mjs';
+import { appInfo, appRollback, appUpdate, diagnostics, indesignUpdate, indesignUpdateInfo, photoshopRestart, pluginInstall, pluginState } from './updater.mjs';
 import { copyImage } from './clipboard.mjs';
 import { photoshopAgent } from './ps-agent.mjs';
 import { checkWish, rewritePrompt } from './rewrite.mjs';
+import { layoutPlan } from './layout.mjs';
+import { translateScript } from './translate.mjs';
+import { sceneIdeas, scenePrompt, sceneStaging } from './scenes.mjs';
+import { chapterDirection } from './direction.mjs';
+import { checkJob } from './check.mjs';
+import { lookJob, pictureJob, toPng } from './picture.mjs';
+import { storyboardCards } from './storyboard.mjs';
 import { antigravityImage, antigravityInfo, antigravityInstall, antigravityLogin } from './antigravity.mjs';
 import { disconnect as disconnectChrome, using as usingChrome } from './chrome.mjs';
-import { flowAllow, flowConnect, flowImage, flowInfo, flowLogin } from './flow.mjs';
+import { flowAllow, flowConnect, flowImage, flowInfo, flowLogin, flowPlaces, flowWarm } from './flow.mjs';
 import { chatAllow, chatConnect, chatImage, chatInfo, chatLogin } from './chatgpt.mjs';
 
 const runningCodexVersion = isVersion(process.env.TTPQ_CODEX_VERSION) ? process.env.TTPQ_CODEX_VERSION : null;
@@ -30,12 +38,14 @@ const referenceRoleGuidance = new Map([
   ['lighting', 'follow the color palette, lighting, and mood, not the layout'],
   ['style', 'follow the visual treatment and texture, not the subject or layout'],
 ]);
-// Image jobs run side by side up to these limits. Antigravity's image quota is small and Flow is one
-// browser page, so those go one at a time; ChatGPT gets a browser tab for each.
-const parallelImages = { codex: 3, antigravity: 1, flow: 1, chatgpt: 2 };
+// Image jobs run side by side up to these limits. Antigravity's image quota is small, so those go one
+// at a time; ChatGPT and Flow get a browser tab for each.
+const parallelImages = { codex: 3, antigravity: 1, flow: flowPlaces, chatgpt: 2 };
+// Other work next to images, how many of each kind at once. A whole chapter asks for many scenes.
+const parallelWork = { light: 1, rewrite: 1, 'layout-plan': 1, 'script-translate': 1, 'scene-ideas': 3, 'scene-prompt': 3, 'scene-staging': 3, storyboard: 1, picture: 1, 'flow-warm': flowPlaces, 'picture-look': 3, 'chapter-direct': 1, 'picture-check': 3 };
 // Short jobs that may run next to images, one at a time. Everything else (sign-in, updates,
 // Codex · Photoshop…) changes shared state and runs alone.
-const lightJobs = new Set(['status', 'codex-info', 'app-info', 'antigravity-info', 'flow-info', 'chat-info', 'diagnostics', 'copy-image']);
+const lightJobs = new Set(['status', 'codex-info', 'claude-info', 'app-info', 'indesign-update-info', 'antigravity-info', 'flow-info', 'chat-info', 'diagnostics', 'copy-image']);
 const running = new Map(); // job folder name -> { kind, directory, controller, done }
 let scanning = false;
 let stopping = false;
@@ -97,11 +107,12 @@ async function prepareImage(payload, directory, workspace) {
   }
   const ratio = payload.aspectRatio;
   if (ratio !== undefined) {
-    if (source || !Array.isArray(ratio) || ratio.length !== 2 ||
+    if (!Array.isArray(ratio) || ratio.length !== 2 ||
         ratio.some(value => !Number.isInteger(value) || value < 1 || value > 300000)) {
       throw new Error('Tỉ lệ ảnh tạo không hợp lệ.');
     }
-    prompt = `Target width-to-height ratio: ${ratio[0]}:${ratio[1]}. Compose for that ratio; if the image tool returns a different shape, leave enough space for a centered crop. Do not add bars or borders.\n\n` + prompt;
+    // An edit already says how to keep the shape of its crop; there the ratio only sets the model's own menu.
+    if (!source) prompt = `Target width-to-height ratio: ${ratio[0]}:${ratio[1]}. Compose for that ratio; if the image tool returns a different shape, leave enough space for a centered crop. Do not add bars or borders.\n\n` + prompt;
   }
   let guide;
   if (payload.selectionGuide !== undefined) {
@@ -124,10 +135,13 @@ async function prepareImage(payload, directory, workspace) {
 // The log goes into the diagnostics the user may send, so no account or home folder name.
 const logText = text => String(text).split('\n')[0].replaceAll(homedir(), '~').replace(/[^\s@]+@[^\s@]+/g, '…').slice(0, 300);
 
+const flowSettings = ({ size, thinking }) => ({ size: size === '1k' ? '1k' : '2k', thinking: thinking === 'low' ? 'Low' : 'Medium' });
+
 async function handle(directory, signal) {
   let workspace;
   let reply;
   let provider;
+  let brain;
   let type;
   try {
     const requestFile = join(directory, 'request.json');
@@ -135,6 +149,7 @@ async function handle(directory, signal) {
     if (!info.isFile() || info.size > maxBody) throw new Error('Yêu cầu không hợp lệ hoặc ảnh quá lớn.');
     const payload = JSON.parse(await readFile(requestFile, 'utf8'));
     provider = payload?.provider;
+    brain = payload?.brain;
     type = payload?.type;
     job: {
     const status = payload?.type === 'status';
@@ -146,7 +161,12 @@ async function handle(directory, signal) {
       reply = await codexJob(payload, directory, signal);
       break job;
     }
+    if (payload?.type === 'claude-info') { reply = await claudeInfo(signal); break job; }
+    if (payload?.type === 'claude-install') { reply = await claudeInstall(signal); break job; }
+    if (payload?.type === 'claude-login') { reply = await claudeLogin(signal); break job; }
     if (payload?.type === 'app-info') { reply = await appInfo(payload.force === true); break job; }
+    if (payload?.type === 'indesign-update-info') { reply = await indesignUpdateInfo(payload.version, payload.force === true); break job; }
+    if (payload?.type === 'indesign-update') { reply = await indesignUpdate(payload.version, directory, signal); break job; }
     if (payload?.type === 'app-update') { reply = await appUpdate(directory, signal); break job; }
     if (payload?.type === 'app-rollback') { reply = await appRollback(directory, signal); break job; }
     if (payload?.type === 'diagnostics') { reply = await diagnostics(); break job; }
@@ -160,11 +180,50 @@ async function handle(directory, signal) {
     if (payload?.type === 'flow-login') { reply = await flowLogin(signal); break job; }
     if (payload?.type === 'flow-allow') { reply = await flowAllow(); break job; }
     if (payload?.type === 'flow-connect') { reply = await flowConnect(signal); break job; }
+    if (payload?.type === 'flow-warm') { // from the InDesign panel, while the AI thinks about the picture
+      const ratio = payload.aspectRatio;
+      if (!Array.isArray(ratio) || ratio.length !== 2 || !ratio.every(value => Number.isInteger(value) && value > 0)) throw new Error('Tỉ lệ ảnh tạo không hợp lệ.');
+      usingChrome.add(directory);
+      reply = await flowWarm({ ...flowSettings(payload), ratio, signal });
+      break job;
+    }
     if (payload?.type === 'chat-info') { reply = await chatInfo(); break job; }
     if (payload?.type === 'chat-login') { reply = await chatLogin(signal); break job; }
     if (payload?.type === 'chat-allow') { reply = await chatAllow(); break job; }
     if (payload?.type === 'chat-connect') { reply = await chatConnect(signal); break job; }
     if (payload?.type === 'ps-agent') { reply = await photoshopAgent(payload, directory, signal); break job; }
+    if (payload?.type === 'layout-plan') { // from the InDesign panel
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-layout-'));
+      reply = await layoutPlan({ payload, workspace, signal });
+      break job;
+    }
+    if (payload?.type === 'script-translate') { // from the InDesign panel
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-translate-'));
+      reply = await translateScript({ payload, workspace, signal });
+      break job;
+    }
+    if (['scene-ideas', 'scene-prompt', 'scene-staging'].includes(payload?.type)) { // from the InDesign panel
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-scenes-'));
+      reply = await ({ 'scene-ideas': sceneIdeas, 'scene-prompt': scenePrompt, 'scene-staging': sceneStaging })[payload.type]({ payload, workspace, signal });
+      break job;
+    }
+    if (payload?.type === 'chapter-direct') { // from the InDesign panel
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-direct-'));
+      reply = await chapterDirection({ payload, workspace, signal });
+      break job;
+    }
+    if (payload?.type === 'picture-check') { // from the InDesign panel
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-check-'));
+      reply = await checkJob({ payload, workspace, signal, portraits: await stageReferences(directory, workspace, payload.references) });
+      break job;
+    }
+    if (payload?.type === 'storyboard') { reply = await storyboardCards(payload); break job; } // from the InDesign panel
+    if (payload?.type === 'picture-look') { // from the InDesign panel on Windows
+      workspace = await mkdtemp(join(tmpdir(), 'ttpq-look-'));
+      reply = await lookJob({ payload, workspace, signal });
+      break job;
+    }
+    if (payload?.type === 'picture') { reply = await pictureJob(payload); break job; } // from the InDesign panel
     if (payload?.type === 'rewrite') {
       checkWish(payload);
       workspace = await mkdtemp(join(tmpdir(), 'ttpq-rewrite-'));
@@ -196,12 +255,13 @@ async function handle(directory, signal) {
       let marking = Promise.resolve();
       const result = await draw({
         ...(flow ? {
-          size: payload.size === '1k' ? '1k' : '2k', thinking: payload.thinking === 'low' ? 'Low' : 'Medium',
+          ...flowSettings(payload),
           count: [2, 3, 4].includes(payload.count) ? payload.count : 1,
         } : {}),
         ...(payload.provider === 'chatgpt' && typeof payload.level === 'string' ? { level: payload.level.slice(0, 80) } : {}),
         workspace, prompt, images: [source, guide, ...references].filter(Boolean), ratio: payload.aspectRatio ?? [1, 1], signal,
         onStarted: () => { void writeFile(join(directory, 'submitted'), '').catch(() => {}); },
+        onStep: step => { void writeFile(join(directory, step), '').catch(() => {}); },
         onSlow: () => { void writeFile(join(directory, 'slow'), '').catch(() => {}); },
         // What the job is waiting for the user to do, for the panel to show; null once it goes on.
         onWait: kind => {
@@ -217,7 +277,8 @@ async function handle(directory, signal) {
       await writeFile(join(directory, 'delivering'), '');
       const pictures = flow ? result : [result];
       for (const [index, picture] of pictures.entries()) {
-        await writeFile(join(directory, index ? 'result-' + (index + 1) + '.png' : 'result.png'), picture, { mode: 0o600 });
+        await writeFile(join(directory, index ? 'result-' + (index + 1) + '.png' : 'result.png'),
+          payload.png === true ? await toPng(picture, workspace) : picture, { mode: 0o600 });
       }
       reply = { image: true, count: pictures.length };
       break job;
@@ -258,7 +319,7 @@ async function handle(directory, signal) {
     }, signal);
     }
   } catch (error) {
-    reply = { error: error.message, needsLogin: !error.needsGoogleLogin && !['antigravity', 'flow', 'chatgpt'].includes(provider) && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true,
+    reply = { error: error.message, needsLogin: brain !== 'claude' && !error.needsGoogleLogin && !['antigravity', 'flow', 'chatgpt'].includes(provider) && isAuthError(error), needsGoogleLogin: error.needsGoogleLogin === true,
       needsFlowLogin: error.needsFlowLogin === true, needsChatLogin: error.needsChatLogin === true };
   } finally {
     usingChrome.delete(directory);
@@ -329,14 +390,30 @@ async function statusReply(request, account) {
     photoshopAgent: true,
     rewrite: true,
     rewriteSwap: true,
+    layoutPlan: true,
+    indesignUpdates: true,
+    claudeBrain: true,
+    claudeSetup: true,
+    claudeOptions,
+    layoutVolume: true,
+    scriptTranslate: true,
+    spreadPictures: true,
+    scenePrompts: true,
+    storyboard: true,
     antigravity: true,
     antigravityInstall: true,
     flow: true,
+    flowWarm: true,
+    figures: true,
+    staging: true,
+    arranging: true, pairing: true, moving: true, leading: true, melting: true, folding: true, siding: true, roomy: true, cornering: true, small: true, // layout-plan tells how the chapter reads, the panel divides it
     chatWeb: true,
-    parallelImages,
+    parallelImages: { ...parallelImages, flow: 1 }, // the Photoshop panel draws its variants in one run of Flow
+    pictureLimits: parallelImages, // for the InDesign panel
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,
     imageGuidance: true,
+    editShapes: true,
     accountTools: true,
   };
 }
@@ -501,7 +578,7 @@ async function jobKind(directory) {
     if ((await lstat(file)).size > maxBody) return 'light'; // handle() refuses it
     const payload = JSON.parse(await readFile(file, 'utf8'));
     if (payload?.type === 'image') return Object.hasOwn(parallelImages, payload.provider) ? payload.provider : 'codex';
-    if (payload?.type === 'rewrite') return 'rewrite';
+    if (payload?.type !== 'light' && Object.hasOwn(parallelWork, payload?.type)) return payload.type;
     return lightJobs.has(payload?.type) ? 'light' : 'exclusive';
   } catch {
     return 'light';
@@ -512,9 +589,9 @@ function mayStart(kind, exclusiveWaiting) {
   const kinds = [...running.values()].map(job => job.kind);
   if (kind === 'exclusive') return kinds.length === 0;
   if (kinds.includes('exclusive')) return false;
-  // One at a time, next to images and short jobs.
-  if (kind === 'light' || kind === 'rewrite') return !kinds.includes(kind);
-  return !exclusiveWaiting && kinds.filter(other => other === kind).length < parallelImages[kind];
+  const same = kinds.filter(other => other === kind).length;
+  if (Object.hasOwn(parallelWork, kind)) return same < parallelWork[kind];
+  return !exclusiveWaiting && same < parallelImages[kind];
 }
 
 async function scan() {

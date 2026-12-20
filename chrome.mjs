@@ -199,7 +199,7 @@ kbd{border:1px solid #b9c0cf;border-bottom-width:2px;border-radius:5px;padding:1
 <ol><li>Bấm <b>Sao chép</b>:<br><code id="a">chrome://inspect/#remote-debugging</code><button id="c">Sao chép</button></li>
 <li>Mở tab mới (<kbd>${process.platform === 'darwin' ? '⌘ T' : 'Ctrl T'}</kbd>), dán địa chỉ (<kbd>${process.platform === 'darwin' ? '⌘ V' : 'Ctrl V'}</kbd>) rồi nhấn <kbd>Enter</kbd>.</li>
 <li>Đánh dấu vào ô này:<span class="box"><b>☑</b> Allow remote debugging for this browser instance</span></li>
-<li>Quay lại Photoshop, bấm <b>3 · Kết nối</b>. Khi Chrome hỏi thì bấm <b>Allow</b>.</li></ol>
+<li>Quay lại panel TTPQ, bấm <b>3 · Kết nối</b>. Khi Chrome hỏi thì bấm <b>Allow</b>.</li></ol>
 <p class="note">Chỉ bật ở cửa sổ này, không bật ở Chrome bạn dùng hằng ngày: làm vậy sẽ cho phần mềm khác xin kết nối vào mọi trang bạn đang đăng nhập. Muốn tắt thì bỏ dấu ở chính ô đó.</p>
 <script>document.getElementById('c').onclick=async e=>{const t=document.getElementById('a').textContent;let ok=true;try{await navigator.clipboard.writeText(t)}catch{getSelection().selectAllChildren(document.getElementById('a'));ok=document.execCommand('copy')}e.target.textContent=ok?'✓ Đã chép':'Nhấn Ctrl/⌘ C'}</script></html>`;
 

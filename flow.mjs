@@ -30,23 +30,30 @@ const model = /nano banana 3(?![\w.]| lite)/i;
 
 const onFlow = page => page.url().startsWith(site);
 
-// The Connector works in a tab of its own, so a project the user has open is left alone. It is known by
-// its window name, which also finds it again after the Connector restarts.
-const tabName = 'ttpq-flow';
+// The Connector works in tabs of its own, so a project the user has open is left alone. They are known by
+// their window name, which also finds them again after the Connector restarts. Runs side by side each have
+// a place: a tab and a Flow project that no other run touches, so pictures can not be mixed up.
+export const flowPlaces = 3;
+const taken = new Set();
+const placeOf = new WeakMap(); // tab -> its place, 0 for the first
+const warm = new Map(); // place -> { page, key, timer }: opened and set up beforehand, see flowWarm()
+const tabName = place => 'ttpq-flow' + (place ? '-' + (place + 1) : '');
+const projectKey = place => 'project' + (place ? place + 1 : '');
 const narrowed = new WeakSet(); // tabs that were given a fixed size, see prepare()
 
 const nameOf = page => Promise.race([page.evaluate(() => window.name).catch(() => ''), new Promise(resolve => setTimeout(resolve, 1500, ''))]);
 
 // fresh: start over in a new tab. adopt: the window was opened for this, so its Flow home tab can be used.
-async function ownTab(browser, { fresh = false, adopt = false } = {}) {
+async function ownTab(browser, place, { fresh = false, adopt = false } = {}) {
   const [context] = browser.contexts();
   const pages = context.pages().filter(onFlow);
   const names = await Promise.all(pages.map(nameOf));
-  const own = pages.filter((_, index) => names[index] === tabName);
+  const own = pages.filter((_, index) => names[index] === tabName(place));
   let page = fresh ? undefined : own.find(item => !narrowed.has(item));
   if (!page && adopt) page = pages.find((item, index) => !names[index] && !item.url().includes('/project/'));
   page ??= await context.newPage(); // before closing the old one: without tabs the window would close
   for (const old of own) if (old !== page) await old.close().catch(() => {});
+  placeOf.set(page, place);
   page.setDefaultTimeout(15_000);
   return page;
 }
@@ -62,7 +69,7 @@ async function go(page, path) {
     Object.assign(note.style, { position: 'fixed', top: '0', left: '50%', transform: 'translateX(-50%)', zIndex: '2147483647', pointerEvents: 'none',
       padding: '5px 14px', borderRadius: '0 0 8px 8px', background: '#1a56c4', color: '#fff', font: '600 13px system-ui, sans-serif', whiteSpace: 'nowrap' });
     document.body.append(note);
-  }, [tabName, 'TTPQ đang dùng tab này, vui lòng không thao tác']).catch(() => {});
+  }, [tabName(placeOf.get(page) ?? 0), 'TTPQ đang dùng tab này, vui lòng không thao tác']).catch(() => {});
 }
 
 const removeNote = page => page.evaluate(() => document.getElementById('ttpq-note')?.remove()).catch(() => {});
@@ -146,6 +153,7 @@ const reason = error => (error.message.split('\n')[0] + (/waiting for .*/.exec(e
 // ---- What only the user may answer ----
 // The window comes to the front and the job waits; it goes on by itself once `done` is true.
 async function waitForUser(page, job, kind, done, message) {
+  if (job.quiet) throw finalError(message);
   await page.bringToFront().catch(() => {});
   job.onWait?.(kind);
   try {
@@ -253,27 +261,28 @@ async function createProject(page, job) {
     await newProject(page).click();
     await page.waitForURL(/\/project\/[0-9a-f-]{36}/, { timeout: 30_000 });
     if (!await projectReady(page, job, 30_000)) throw flowError('Flow không mở được dự án mới.');
-    await saveState({ project: projectIn(page) });
+    await saveState({ [projectKey(job.place)]: projectIn(page) });
     const name = page.getByRole('textbox', { name: 'Editable text' }).first();
-    await name.fill('TTPQ AI Studio', { timeout: 3000 }).then(() => name.press('Enter')).catch(() => {});
+    await name.fill('TTPQ AI Studio' + (job.place ? ' ' + (job.place + 1) : ''), { timeout: 3000 }).then(() => name.press('Enter')).catch(() => {});
     return;
   }
   await describe(page);
   // Any project the user opens in this window will do.
   let opened;
+  const usable = item => onFlow(item) && (item === page || !placeOf.has(item)); // not the tab of another run
   const known = new Set(connection.contexts()[0].pages().filter(onFlow).map(projectIn));
   await waitForUser(page, job, 'project', () => {
-    opened = connection?.contexts()[0].pages().filter(onFlow).map(projectIn).find(id => id && !known.has(id));
+    opened = connection?.contexts()[0].pages().filter(usable).map(projectIn).find(id => id && !known.has(id));
     return opened;
   }, 'Đã đăng nhập Flow nhưng không thấy nút New project. Tự mở một dự án mới trong cửa sổ Flow rồi chạy lại.');
-  await saveState({ project: opened });
+  await saveState({ [projectKey(job.place)]: opened });
   await go(page, '/project/' + opened);
   if (!await projectReady(page, job, 30_000)) throw flowError('Flow không mở được dự án vừa tạo.');
 }
 
 // Every job starts here, whatever the tab shows: the project loaded afresh, nothing open, nothing filled in.
 async function readyScreen(page, job, startNew) {
-  const { project } = await readState();
+  const project = (await readState())[projectKey(job.place)];
   let open = false;
   if (!startNew && /^[0-9a-f-]{36}$/.test(project ?? '')) {
     await go(page, '/project/' + project);
@@ -298,14 +307,30 @@ async function readyScreen(page, job, startNew) {
 async function prepare(job, work) {
   if (!await hasLibrary()) throw setupError('Chưa thiết lập Google Flow. Mở Cài đặt → Tài khoản → Flow → Đăng nhập.');
   const tries = 4;
+  job.place ??= 0;
   for (let attempt = 0; ; attempt++) {
     let page;
     job.step = 'kết nối';
+    if (!attempt && job.ready) {
+      page = job.ready.page;
+      const usable = connected() && !page.isClosed() && projectIn(page) && await visible(settingsButton(page)) &&
+        !(await promptBox(page).innerText().catch(() => 'x')).trim() && !await ingredients(page).count();
+      if (usable) {
+        try {
+          job.lap('đã mở sẵn');
+          return await work(page, true);
+        } catch (error) {
+          job.signal?.throwIfAborted();
+          if (error.final) { await removeNote(page); throw error; }
+          console.log('[TTPQ] Tab Flow mở sẵn không dùng được ở bước ' + job.step + ', mở lại: ' + reason(error));
+        }
+      }
+    }
     if (attempt) job.onRetry?.(attempt);
     try {
-      const adopt = job.adopt || !connected();
+      const adopt = !job.place && (job.adopt || !connected());
       const browser = await openChrome(site + '/?hl=en', setupError, job.signal, asking => job.onWait?.(asking ? 'allow' : null));
-      page = await ownTab(browser, { fresh: attempt >= 2, adopt: adopt && !attempt });
+      page = await ownTab(browser, job.place, { fresh: attempt >= 2, adopt: adopt && !attempt });
       if (attempt === tries - 1) {
         narrowed.add(page);
         await page.setViewportSize({ width: 720, height: 800 });
@@ -320,7 +345,7 @@ async function prepare(job, work) {
       job.signal?.throwIfAborted();
       console.log('[TTPQ] Flow lần ' + (attempt + 1) + '/' + tries + ' dừng ở bước ' + job.step + ': ' + reason(error));
       if (page && !page.isClosed() && !error.signedOut) await describe(page);
-      if (error.final || attempt === tries - 1) {
+      if (error.final || job.quiet || attempt === tries - 1) {
         if (page) await removeNote(page);
         if (error.final || error.name !== 'TimeoutError') throw error;
         throw flowError('Flow không phản hồi như mong đợi ở bước ' + job.step + ', có thể vừa đổi giao diện. Đã tự thử ' + tries + ' lần, chưa tạo ảnh.');
@@ -462,7 +487,7 @@ const errorTiles = page => page.locator('flow-error-tile').count();
 // elsewhere is opened again at the project. Nothing is ever generated a second time.
 async function reopen(tab, job) {
   const browser = await openChrome(site + '/?hl=en', setupError, job.signal, asking => job.onWait?.(asking ? 'allow' : null));
-  tab.page = await ownTab(browser);
+  tab.page = await ownTab(browser, job.place);
   await load(tab, job);
 }
 
@@ -533,7 +558,15 @@ async function pressDownload(page, tile) {
 
 // Chrome saves straight into the job's own folder. Set before every picture, because another tool that
 // was attached to this Chrome resets it when it leaves, and the file would land in the user's Downloads.
-async function download(tab, id, workspace, job) {
+// The folder belongs to the whole browser, so runs side by side save one after the other.
+let saving = Promise.resolve();
+function download(...details) {
+  const turn = saving.then(() => save(...details));
+  saving = turn.catch(() => {});
+  return turn;
+}
+
+async function save(tab, id, workspace, job) {
   const { signal } = job;
   let session;
   let file;
@@ -580,25 +613,75 @@ async function download(tab, id, workspace, job) {
   }
 }
 
+// The free place to use: for a picture one that is ready with the same settings, if there is one.
+// Waits while every place is busy; null when that takes too long.
+async function takePlace(key, timeoutMs, signal) {
+  const place = await waitFor(() => {
+    const free = Array.from({ length: flowPlaces }, (_, index) => index).filter(index => !taken.has(index));
+    const ready = free.filter(index => warm.has(index));
+    const best = key === null ? free.find(index => !warm.has(index)) : ready.find(index => warm.get(index).key === key) ?? free.find(index => !warm.has(index)) ?? ready[0];
+    if (best === undefined) return false;
+    taken.add(best); // at once, so that no other run gets it
+    return { index: best };
+  }, timeoutMs, signal);
+  return place ? place.index : null;
+}
+
+function takeWarm(place) {
+  const ready = warm.get(place);
+  warm.delete(place);
+  clearTimeout(ready?.timer);
+  return ready;
+}
+
+const keyOf = settings => JSON.stringify(settings);
+
+// Opens a project and sets it up while the AI is still thinking about the picture. Spends nothing, asks the
+// user nothing and may fail: the picture then goes the usual way.
+export async function flowWarm({ ratio, size, thinking, signal }) {
+  if (!await hasLibrary()) return { warm: false };
+  const settings = { ratio: nearestRatio(ratio), size, thinking, count: 1 };
+  // Connect before taking a place: Chrome may be asking the user, and a picture must not wait for a place then.
+  await openChrome(site + '/?hl=en', setupError, signal);
+  const place = await takePlace(null, 30_000, signal);
+  if (place === null) return { warm: false };
+  try {
+    const page = await prepare({ signal, place, quiet: true }, async opened => { await setUp(opened, settings); return opened; });
+    // Nobody may come for it, when the AI failed or the user cancelled.
+    const timer = setTimeout(() => { warm.delete(place); void removeNote(page); }, 10 * 60_000);
+    timer.unref();
+    warm.set(place, { page, key: keyOf(settings), timer });
+    return { warm: true };
+  } finally {
+    taken.delete(place);
+  }
+}
+
 // images: absolute paths inside workspace, in the attachment order the prompt uses.
 // Returns one to `count` pictures from a single run of Flow.
-export async function flowImage({ workspace, prompt, images, ratio, size = '2k', thinking = 'Medium', count = 1, signal, onStarted, onWait, onRetry }) {
+export async function flowImage({ workspace, prompt, images, ratio, size = '2k', thinking = 'Medium', count = 1, signal, onStarted, onWait, onRetry, onStep }) {
   const times = [];
   let mark = Date.now();
-  const job = { signal, onWait, onRetry, lap(name) {
+  const settings = { ratio: nearestRatio(ratio), size, thinking, count };
+  const place = await takePlace(keyOf(settings), 5 * 60_000, signal);
+  if (place === null) throw new Error('Flow đang bận ' + flowPlaces + ' lượt tạo. Chờ một lượt xong rồi chạy lại.');
+  const prepared = takeWarm(place);
+  const job = { signal, place, ready: prepared, onWait, onRetry, lap(name) {
     times.push(name + ' ' + ((Date.now() - mark) / 1000).toFixed(1) + 's');
     mark = Date.now();
   } };
-  const settings = { ratio: nearestRatio(ratio), size, thinking, count };
   // Enter submits in Flow, so the prompt goes in as one line.
   const text = prompt.replace(/\s*\n+\s*/g, ' ').trim();
   const bare = value => value.replace(/\s+/g, '');
   let tab;
   try {
-    tab = await prepare(job, async page => {
-      job.step = 'cài đặt';
-      await setUp(page, settings);
-      job.lap('cài đặt');
+    tab = await prepare(job, async (page, opened) => {
+      if (!opened || prepared.key !== keyOf(settings)) {
+        job.step = 'cài đặt';
+        await setUp(page, settings);
+        job.lap('cài đặt');
+      }
+      onStep?.('sending');
       if (images.length) {
         job.step = 'gửi ảnh';
         const run = randomUUID().slice(0, 8);
@@ -643,6 +726,7 @@ export async function flowImage({ workspace, prompt, images, ratio, size = '2k',
     const ids = await waitForImages(tab, count, job);
     job.lap('tạo ' + ids.length + '/' + count + ' ảnh');
     job.step = 'tải về';
+    onStep?.('saving');
     const results = [];
     for (const id of ids) {
       try {
@@ -661,5 +745,6 @@ export async function flowImage({ workspace, prompt, images, ratio, size = '2k',
     throw error;
   } finally {
     if (tab) await removeNote(tab.page);
+    taken.delete(place);
   }
 }

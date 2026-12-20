@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>TTPQ Dàn trang</title>
+  <style>
+    /* Same colours, buttons and spacing as the Photoshop panel (plugin/index.html). */
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    body { display: flex; flex-direction: column; background: #222326; color: #eeeff2; font-family: Inter, sans-serif; font-size: 12px; }
+    .hide { display: none; }
+    .line { display: flex; flex-direction: row; align-items: center; box-sizing: border-box; width: 100%; }
+    header, main, footer { display: block; box-sizing: border-box; width: 100%; }
+    .grow { flex: 1 1 0; min-width: 0; }
+    .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    header { flex-shrink: 0; padding: 8px 12px; border-bottom: 1px solid #3c3d43; }
+    #dot { flex-shrink: 0; width: 7px; height: 7px; margin-right: 7px; border-radius: 4px; background: #8c94a2; }
+    #dot.good { background: #71c9aa; }
+    #dot.warn { background: #f0b45b; }
+    #connection { color: #bfc3cc; }
+    #connection-note { margin: 5px 0 0 14px; font-size: 11px; line-height: 15px; color: #f0c27a; }
+    #settings sp-dropdown { width: 100%; }
+
+    /* Settings take the place of the form, with its tabs on top, or at the left in a wide panel. */
+    #settings { flex: 1 1 0; min-height: 0; display: none; flex-direction: column; box-sizing: border-box; width: 100%; padding: 8px 12px 0; }
+    .settings-open #settings { display: flex; }
+    .settings-open #view, .settings-open footer sp-button, .settings-open #second { display: none; }
+    .settings-head { flex-shrink: 0; margin-bottom: 6px; }
+    #settings-back { margin: 0 4px 0 -8px; font-size: 14px; }
+    #settings-body { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+    #settings-tabs { display: flex; flex-direction: row; flex-shrink: 0; margin-bottom: 8px; padding: 2px; border: 1px solid #41434a; border-radius: 8px; background: #2a2b30; }
+    #settings-tabs .btn { flex: 1 1 0; min-width: 0; border-color: transparent; background: transparent; }
+    #settings-tabs .btn.on { background: #365587; }
+    #settings-pages { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+    #settings-pages .section { max-width: 560px; }
+    .settings-wide #settings-body { flex-direction: row; }
+    .settings-wide #settings-tabs { flex-direction: column; width: 118px; margin: 0 10px 0 0; padding: 0 8px 0 0; border: 0; border-right: 1px solid #3c3d43; border-radius: 0; background: transparent; }
+    .settings-wide #settings-tabs .btn { flex: 0 0 auto; margin-bottom: 2px; text-align: left; }
+    #style-text { margin-top: 6px; white-space: pre-wrap; max-height: 120px; overflow-y: auto; }
+    #style-editor { margin-top: 10px; padding-top: 10px; border-top: 1px solid #3a3b41; }
+    #style-editor sp-textfield { width: 100%; margin-bottom: 8px; }
+    #style-words { height: 180px; font-family: Inter, sans-serif; font-size: 12px; line-height: 17px; }
+
+    main { flex: 1 1 0; min-height: 0; padding: 12px 12px 4px; overflow-y: auto; overflow-x: hidden; }
+    footer { flex-shrink: 0; padding: 8px 12px 10px; border-top: 1px solid #41434a; }
+
+    .section { margin: 0 0 12px; padding: 10px; border: 1px solid #41434a; border-radius: 8px; background: #292a2f; }
+    .section-title { font-size: 13px; font-weight: 700; color: #eeeff2; }
+    .sub { font-size: 11px; line-height: 15px; color: #a9adb8; }
+    .label { display: block; margin: 0 0 4px; font-size: 11px; font-weight: 600; color: #c3c6d0; }
+    .divider { height: 1px; margin: 10px 0; background: #3a3b41; }
+
+    .btn { box-sizing: border-box; flex-shrink: 0; padding: 4px 8px; border: 1px solid #4a4c55; border-radius: 6px; background: #2f3036; color: #d5d8e0; font-size: 11px; line-height: 16px; text-align: center; white-space: nowrap; cursor: pointer; }
+    .btn:hover { border-color: #626571; background: #393b42; color: #ffffff; }
+    .btn:focus { outline: none; border-color: #86aaf5; }
+    .btn.quiet { border-color: transparent; background: transparent; }
+    .btn.quiet:hover { background: #393b42; }
+    .btn.on { border-color: #7199ed; background: #365587; color: #ffffff; }
+    .btn[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+    .actions { display: flex; flex-flow: row wrap; }
+    .actions .btn { margin: 0 4px 4px 0; }
+
+    .above { margin-top: 10px; }
+    .above + .file { margin-top: 0; }
+    .file { margin-top: 6px; padding: 5px 5px 5px 8px; border: 1px solid #3a3b41; border-radius: 6px; background: #222326; }
+    .tag { flex-shrink: 0; width: 32px; margin-right: 8px; padding: 2px 0; border-radius: 4px; background: #3a3b42; color: #c3c6d0; font-size: 10px; font-weight: 700; text-align: center; }
+    .tag.set { background: #24493c; color: #9fe0c5; }
+    .tag.warn { background: #4d3b1d; color: #f0c27a; }
+    .file .empty { color: #80848f; }
+    .range { flex-shrink: 0; margin: 0 4px 0 6px; font-weight: 700; color: #9fe0c5; }
+    .warning { margin-top: 6px; color: #f0c27a; }
+    .fields { display: flex; flex-direction: row; }
+    .field { flex: 1 1 0; min-width: 0; margin-right: 8px; }
+    .field.last { margin-right: 0; }
+    .field sp-textfield { width: 100%; }
+    /* A focused UXP text box turns white by itself while its caret stays light, so the caret disappears. */
+    textarea, textarea:hover, textarea:focus, textarea:active { background: #1b1c1f; background-color: #1b1c1f; color: #eeeff2; border: 1px solid #55585f; border-radius: 4px; }
+    textarea:focus { border-color: #86aaf5; }
+    textarea { box-sizing: border-box; display: block; width: 100%; height: 54px; margin: 0; }
+
+    .segments { display: flex; flex-direction: row; }
+    .segments .btn { flex: 1 1 0; min-width: 0; margin-right: 4px; }
+    .segments .btn.last { margin-right: 0; }
+    .file .btn.next { margin-left: 4px; }
+    .weight { flex-shrink: 0; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: #4d3b1d; color: #f0c27a; font-size: 10px; line-height: 14px; }
+    #plan-key { margin-top: 4px; }
+    .link-text { font-size: 11px; line-height: 15px; color: #c3c6d0; }
+
+    .list-head { margin: 2px 0 8px; }
+    /* One spread: a drawing of its template, what it holds, and how full it is. */
+    .spread { margin-bottom: 6px; border: 1px solid #3a3b41; border-radius: 8px; background: #292a2f; }
+    .spread.open { border-color: #7199ed; }
+    .spread.bad { border-color: #b5524b; }
+    .spread-head { padding: 7px 9px 7px 7px; cursor: pointer; }
+    /* The head of the open spread while its own one is scrolled away. Above the list and not over it: UXP knows no
+       sticky, and draws text boxes on top of whatever floats. */
+    #pinned { display: none; flex-shrink: 0; box-sizing: border-box; width: 100%; padding: 0 12px; background: #292a2f; border-bottom: 1px solid #7199ed; }
+    #pinned.shown { display: block; }
+    .settings-open #pinned { display: none; }
+    #pinned .track { display: none; }
+    .spread-head:hover .spread-name { color: #ffffff; }
+    .spread-info { flex: 1 1 0; min-width: 0; margin-left: 9px; }
+    .pages { flex-shrink: 0; margin-right: 6px; font-weight: 700; color: #eeeff2; }
+    .spread-name { color: #a9adb8; }
+    .person { margin: 4px 0; padding: 6px 8px; border: 1px solid #3a3d46; border-radius: 6px; font-size: 12px; }
+    .person .actions { margin-top: 5px; }
+    .spread-text { margin-top: 2px; font-size: 11px; color: #c3c6d0; }
+    .fill { flex-shrink: 0; margin-left: 6px; font-size: 10px; color: #8f94a1; }
+    .fill.over { color: #f09b92; font-weight: 700; }
+    .track { height: 3px; margin-top: 5px; border-radius: 2px; background: #3a3b42; overflow: hidden; }
+    .bar { height: 3px; border-radius: 2px; background: #5b86dd; }
+    .limit { margin-top: 10px; font-size: 12px; }
+    .limit .used-track { height: 6px; margin-top: 4px; border-radius: 3px; background: #3c3d43; overflow: hidden; }
+    .limit .used-fill { height: 6px; border-radius: 3px; background: #71c9aa; }
+    .limit .used-fill.high { background: #f0b45b; }
+    .limit .used-fill.full { background: #e5766c; }
+    .bar.over { background: #e5766c; }
+    .spread-body { padding: 10px 9px 5px; border-top: 1px solid #3a3b41; }
+    .remark { margin-bottom: 8px; padding: 5px 7px; border-radius: 5px; background: #32343c; color: #c3c6d0; font-size: 11px; line-height: 15px; }
+    .advice { flex-shrink: 0; margin-right: 6px; color: #a9adb8; font-size: 11px; }
+    .problem { margin-bottom: 8px; padding: 5px 7px; border-radius: 5px; background: #46292a; color: #f3b3ac; font-size: 11px; line-height: 15px; }
+    .part { margin-bottom: 10px; }
+    .part textarea, #ruler { font-family: Inter, sans-serif; font-size: 12px; line-height: 17px; }
+    #ruler { position: absolute; left: 0; top: -2000px; white-space: pre-wrap; visibility: hidden; }
+    .script { padding: 6px 8px; border: 1px solid #3a3b41; border-radius: 6px; background: #222326; }
+    .script .btn { width: 100%; }
+    .paragraph { display: flex; flex-direction: row; align-items: flex-start; margin-bottom: 5px; font-size: 11px; line-height: 16px; color: #c3c6d0; }
+    .number { flex-shrink: 0; width: 22px; color: #80848f; }
+    .stack .btn { display: block; width: 100%; margin-bottom: 4px; padding: 5px 8px; text-align: left; }
+
+    /* An open spread: the next steps, the tabs, and one line for each part that is out of the way. */
+    .fold { padding: 7px 2px; border-top: 1px solid #3a3b41; color: #c3c6d0; font-size: 11px; font-weight: 600; cursor: pointer; }
+    .fold:hover, .fold:focus { color: #ffffff; }
+    .fold-mark { flex-shrink: 0; width: 14px; margin-left: 8px; color: #8f94a1; font-size: 13px; text-align: center; }
+    .fold-body { padding: 4px 0 2px; }
+    .work-bar { margin-bottom: 8px; }
+    .work-bar .link-text, .work-bar .sub { margin-bottom: 6px; }
+    .more-steps { margin-top: 2px; padding: 5px 1px 1px 5px; border-radius: 6px; background: #222326; }
+    .pane-tabs { margin-bottom: 10px; padding: 2px; border-radius: 8px; background: #222326; }
+    .pane-tabs .btn { border-color: transparent; background: transparent; text-align: center; }
+    .pane-tabs .btn.on { border-color: #55585f; background: #3a3b42; color: #ffffff; }
+    #pinned .pane-tabs { margin-bottom: 6px; }
+    .pane .part .warning { margin-bottom: 6px; }
+    .look-switch { margin-bottom: 8px; }
+    .look-switch .btn { flex: 0 0 auto; }
+    .version { margin-bottom: 4px; }
+    .version .label { margin-bottom: 0; }
+    .version .btn { flex-shrink: 0; margin-left: 4px; }
+    .pane.away { display: none; }
+    /* Wide: the picture stays at the left, beside it one of the other two; without a picture both of them. */
+    .wide .panes { display: flex; flex-direction: row; align-items: flex-start; }
+    .wide .pane { flex: 1 1 0; min-width: 0; }
+    .wide .pane + .pane { margin-left: 12px; padding-left: 12px; border-left: 1px solid #3a3b41; }
+    .wide .pane-hinh.away, .wide .pane.beside, .wide .panes.two .pane.away { display: block; }
+    .wide .pane-tabs { display: none; }
+    .wide .with-picture-pane { display: flex; margin-left: 50%; }
+    .wide .with-picture-pane .tab-hinh { display: none; }
+    .wide .with-picture-pane .beside { border-color: #55585f; background: #3a3b42; color: #ffffff; }
+
+    /* Template drawings */
+    .thumb { position: relative; flex-shrink: 0; width: 52px; height: 36px; border-radius: 2px; background: #ece9e2; overflow: hidden; }
+    .thumb div { position: absolute; }
+    .thumb .spine { left: 25px; top: 0; width: 1px; height: 36px; background: #b9b5aa; }
+    .thumb .ink { height: 1px; background: #8b8779; }
+    .thumb .art { background: #8fb0d8; }
+    .thumb .art.calm { background: #d3dfec; }
+    .thumb .figure { background: #6f93c4; border-radius: 9px; }
+    .thumb.dark { background: #343a49; }
+    .thumb.dark .ink { background: #c9cfdd; }
+    .thumb.dark .art { background: #56698c; }
+    .thumb.dark .art.calm { background: #414d66; }
+    .thumb.dark .figure { background: #7f97c0; }
+    .thumb.dark .spine { background: #1f232d; }
+    /* With the picture of the spread: only the lines of its text stay, faint. */
+    .thumb img { position: absolute; left: 0; top: 0; width: 52px; height: 36px; }
+    .thumb.with-picture .art, .thumb.with-picture .figure { display: none; }
+    .thumb.with-picture .ink { background: #2b2a27; opacity: 0.45; }
+    .thumb.with-picture.dark .ink { background: #ffffff; opacity: 0.6; }
+    .thumb.with-picture .spine { background: #000000; opacity: 0.25; }
+    .choices { display: flex; flex-flow: row wrap; }
+    .choice { margin: 0 4px 4px 0; padding: 2px; border: 1px solid #3a3b41; border-radius: 6px; background: #222326; cursor: pointer; }
+    .choice:hover { border-color: #626571; }
+    .choice.on { border-color: #7199ed; background: #365587; }
+
+    /* Drawing: the text of the page lies over each picture. 828 × 592 pt with bleed, 811 × 575 without. */
+    .work-row { margin-top: 5px; }
+    .work-row.older { padding-left: 24px; border-color: transparent; background: transparent; }
+    .work-place { margin-top: 6px; }
+    .work-place .btn { flex-shrink: 0; margin-left: 8px; }
+    .work-row .btn, .work-row .tag { flex-shrink: 0; margin: 0 0 0 8px; }
+    .work-row .tag { width: 62px; }
+    .jump { flex-shrink: 0; margin-left: 8px; }
+    .plan-actions { margin-bottom: 8px; }
+    .drawn { flex-shrink: 0; margin-right: 6px; white-space: nowrap; font-size: 11px; color: #9fc0ff; }
+    .sheets { display: flex; flex-flow: row wrap; }
+    .option { box-sizing: border-box; width: 136px; margin: 0 6px 8px 0; padding: 3px; border: 1px solid #3a3b41; border-radius: 6px; background: #222326; cursor: pointer; }
+    .option:hover { border-color: #626571; }
+    .option.on { border-color: #7199ed; background: #365587; }
+    .option .larger { margin-top: 4px; }
+    .option-name { margin-top: 3px; font-size: 11px; line-height: 14px; color: #eeeff2; }
+    .option .actions { margin-top: 4px; }
+    .sheet { position: relative; overflow: hidden; background: #1b1c1f; }
+    .sheet.small { width: 128px; height: 91px; }
+    .sheet.large { width: 280px; height: 199px; margin-bottom: 5px; border-radius: 4px; }
+    .scene { width: 200px; margin-bottom: 5px; border-radius: 4px; }
+    .sheet img { position: absolute; }
+    .small .under { left: -1px; top: -1px; width: 131px; height: 94px; }
+    .small .over { left: 0; top: 0; width: 128px; height: 91px; }
+    .large .under { left: -3px; top: -3px; width: 286px; height: 205px; }
+    .large .over { left: 0; top: 0; width: 280px; height: 199px; }
+
+    #status { max-height: 92px; margin-bottom: 8px; font-size: 11px; line-height: 15px; color: #c3c6d0; white-space: pre-wrap; overflow-y: auto; }
+    #status.ask { padding: 6px 8px; border-radius: 6px; background: #4d3b1d; color: #f0c27a; }
+    #status.bad { padding: 6px 8px; border-radius: 6px; background: #46292a; color: #f3b3ac; }
+    footer sp-button { flex: 1 1 0; min-width: 0; }
+    #cancel { margin-left: 8px; padding: 7px 12px; }
+    #second, #reload { margin-left: 8px; padding: 7px 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="line">
+      <div id="dot"></div>
+      <span id="connection" class="grow cut">Đang tìm Connector…</span>
+      <div id="connect" class="btn hide" role="button" tabindex="0"></div>
+      <div id="stop-connector" class="btn quiet hide" role="button" tabindex="0" title="Dừng Connector, cả phần đang dùng cho panel Photoshop">Dừng</div>
+      <div id="settings-toggle" class="btn quiet" role="button" tabindex="0" title="Model, nơi tạo ảnh, style preset, thư mục profile, hạn mức Codex">Cài đặt</div>
+    </div>
+    <div id="connection-note" class="hide"></div>
+  </header>
+
+  <div id="settings">
+    <div class="line settings-head">
+      <div id="settings-back" class="btn quiet" role="button" tabindex="0" title="Đóng Cài đặt (Esc)">←</div>
+      <span class="section-title">Cài đặt</span>
+    </div>
+    <div id="settings-body">
+      <div id="settings-tabs">
+        <div id="tab-model" class="btn" role="button" tabindex="0">Suy nghĩ</div>
+        <div id="tab-paint" class="btn" role="button" tabindex="0">Tạo ảnh</div>
+        <div id="tab-library" class="btn" role="button" tabindex="0">Thư viện</div>
+        <div id="tab-account" class="btn" role="button" tabindex="0">Tài khoản</div>
+        <div id="tab-update" class="btn" role="button" tabindex="0">Cập nhật</div>
+      </div>
+      <div id="settings-pages">
+        <div id="page-update" class="section hide">
+          <div id="update-versions" class="sub"></div>
+          <div id="update-status" class="sub" role="status" style="margin-top: 8px"></div>
+          <div class="actions">
+            <div id="update-check" class="btn" role="button" tabindex="0">Kiểm tra bản mới</div>
+            <div id="update-install" class="btn hide" role="button" tabindex="0">Cập nhật</div>
+            <div id="update-open-ccx" class="btn hide" role="button" tabindex="0">Mở bộ cài .ccx</div>
+            <div id="update-releases" class="btn" role="button" tabindex="0">Mở trang tải</div>
+          </div>
+        </div>
+        <div id="page-model" class="section">
+          <span class="label">Bộ não suy nghĩ</span>
+          <div class="segments">
+            <div id="brain-codex" class="btn" role="button" tabindex="0">Codex</div>
+            <div id="brain-claude" class="btn last" role="button" tabindex="0">Claude</div>
+          </div>
+          <div id="brain-codex-settings">
+            <span class="label">Model Codex</span><sp-dropdown id="model" size="s"><sp-menu slot="options"></sp-menu></sp-dropdown>
+            <span class="label" style="margin-top: 10px">Effort</span><sp-dropdown id="effort" size="s"><sp-menu slot="options"></sp-menu></sp-dropdown>
+          </div>
+          <div id="brain-claude-settings" class="hide">
+            <span class="label">Model Claude</span><sp-dropdown id="claudeModel" size="s"><sp-menu slot="options"></sp-menu></sp-dropdown>
+            <span class="label" style="margin-top: 10px">Effort</span><sp-dropdown id="claudeEffort" size="s"><sp-menu slot="options"></sp-menu></sp-dropdown>
+          </div>
+          <div id="model-note" class="sub" style="margin-top: 8px"></div>
+          <div id="claude-setup" class="hide">
+            <div id="claude-status" class="sub" role="status" style="margin-top: 8px"></div>
+            <div class="actions">
+              <div id="claude-install" class="btn" role="button" tabindex="0">Cài Claude Code</div>
+              <div id="claude-login" class="btn" role="button" tabindex="0">Đăng nhập qua trình duyệt</div>
+              <div id="claude-info" class="btn" role="button" tabindex="0">Kiểm tra lại</div>
+            </div>
+          </div>
+        </div>
+        <div id="page-paint" class="section hide">
+          <span class="label">Tạo ảnh bằng</span>
+          <div class="segments">
+            <div id="painter-codex" class="btn" role="button" tabindex="0" title="GPT Image · tài khoản ChatGPT qua Codex">Codex</div>
+            <div id="painter-flow" class="btn last" role="button" tabindex="0" title="Nano Banana 3 · Google Flow qua cửa sổ Chrome · có thể có watermark (thử nghiệm)">Flow</div>
+          </div>
+          <div id="flow" class="hide"></div>
+          <span class="label above">Ghi chú hình khi đặt tranh hoặc phác</span>
+          <div class="segments">
+            <div id="notes-aside" class="btn" role="button" tabindex="0" title="Khung trắng ghi tên và mô tả hình được dời ra ngoài, bên trái trang đôi">Tự dời ra ngoài trang</div>
+            <div id="notes-stay" class="btn last" role="button" tabindex="0" title="Khung ghi chú nằm nguyên trên trang">Để nguyên</div>
+          </div>
+          <div class="sub" style="margin: 4px 0 6px">Khung này nằm ở layer GHI CHU (khong in) nên không bao giờ in ra.</div>
+          <div class="actions"><div id="notes-now" class="btn" role="button" tabindex="0" title="Áp dụng ngay cho mọi trang có khung hình của chương đang mở">Dời ngay cả chương</div></div>
+        </div>
+        <div id="page-account" class="section hide">
+          <span class="section-title">Codex · tài khoản ChatGPT</span>
+          <div id="account-name" class="link-text cut" style="margin-top: 6px"></div>
+          <div id="account-limits"></div>
+          <div id="account-note" class="sub" style="margin: 8px 0"></div>
+          <div class="actions"><div id="account-refresh" class="btn" role="button" tabindex="0" title="Đọc lại hạn mức. Không tốn lượt nào">Làm mới</div></div>
+        </div>
+        <div id="page-library" class="hide">
+          <div class="section">
+            <span class="label">Style Preset</span>
+            <sp-dropdown id="style" size="s"><sp-menu slot="options"></sp-menu></sp-dropdown>
+            <div id="style-text" class="sub"></div>
+            <div class="actions" style="margin-top: 8px">
+              <div id="style-edit" class="btn" role="button" tabindex="0"></div>
+              <div id="style-new" class="btn" role="button" tabindex="0">Thêm preset</div>
+            </div>
+            <div id="style-editor" class="hide">
+              <span class="label">Tên preset</span><sp-textfield id="style-name" size="s"></sp-textfield>
+              <span class="label">Chỉ dẫn phong cách</span>
+              <textarea id="style-words"></textarea>
+              <div id="style-count" class="sub" style="margin: 4px 0 8px"></div>
+              <div class="actions">
+                <div id="style-save" class="btn on" role="button" tabindex="0">Lưu preset</div>
+                <div id="style-cancel" class="btn" role="button" tabindex="0">Bỏ thay đổi</div>
+              </div>
+            </div>
+            <div class="sub" style="margin-top: 4px">Dùng cho mọi tranh của chương, trừ trang đôi có chọn style riêng. Preset dùng chung với panel Photoshop.</div>
+          </div>
+          <div class="section">
+            <span class="label">Thư mục profile nhân vật</span>
+            <div id="profiles-name" class="link-text cut"></div>
+            <div id="profiles-note" class="sub"></div>
+            <div class="actions" style="margin-top: 8px">
+              <div id="pick-profiles" class="btn" role="button" tabindex="0">Chọn thư mục…</div>
+              <div id="shared-profiles" class="btn hide" role="button" tabindex="0">Dùng thư mục của panel Photoshop</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="pinned"></div>
+  <main id="view">
+    <div class="section">
+      <div class="line">
+        <div class="grow">
+          <div class="section-title">Chương đang làm</div>
+          <div id="work-now" class="sub cut"></div>
+        </div>
+        <div id="work-toggle" class="btn quiet" role="button" tabindex="0" title="Danh sách các chương trong Nơi lưu bản dàn trang và những nơi đã mở trước đây"></div>
+      </div>
+      <div id="work">
+        <div id="work-list"></div>
+        <div id="work-places"></div>
+        <div id="work-none" class="sub hide" style="margin-top: 6px">Chưa có chương nào. Chọn kịch bản bên dưới, chia trang xong là chương tự có thư mục riêng.</div>
+        <div class="actions" style="margin-top: 6px">
+          <div id="new-chapter" class="btn" role="button" tabindex="0" title="Cất chương đang làm, chọn kịch bản cho chương khác">Chương mới</div>
+          <div id="open-folder" class="btn" role="button" tabindex="0" title="Mở chương người khác gửi, hoặc chương ở nơi khác: chọn thư mục có file ke-hoach.json">Nhận thư mục chương…</div>
+          <div id="open-file" class="btn" role="button" tabindex="0" title="File …-ke-hoach.json: lời truyện và cách chia trang, chưa có tranh">Nhận file kế hoạch…</div>
+          <div id="work-older" class="btn quiet hide" role="button" tabindex="0" title="Các bản nháp trước của cùng chương"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="line">
+        <div class="grow">
+          <div class="section-title">Kịch bản</div>
+          <div id="setup-summary" class="sub cut hide"></div>
+        </div>
+        <div id="setup-toggle" class="btn quiet hide" role="button" tabindex="0">Sửa</div>
+      </div>
+      <div id="setup">
+        <span class="label above">Lời truyện tiếng Việt</span>
+        <div class="line file"><span id="vi-tag" class="tag">VI</span><span id="vi-name" class="grow cut"></span><div id="pick-vi" class="btn" role="button" tabindex="0" title="File .txt: dòng đầu là tiêu đề, mỗi dòng sau là một đoạn, lời thoại bắt đầu bằng “-”">Chọn…</div></div>
+        <span class="label above">Bản dịch tiếng Anh</span>
+        <div class="line file"><span id="en-tag" class="tag">EN</span><span id="en-name" class="grow cut"></span><div id="pick-en" class="btn" role="button" tabindex="0" title="File .txt khớp từng đoạn với bản tiếng Việt. Chưa có thì bấm Dịch sang tiếng Anh bằng AI">Chọn…</div></div>
+        <div class="actions" style="margin-top: 5px">
+          <div id="translate" class="btn hide" role="button" tabindex="0" title="Tạo file .en.txt mới cạnh file tiếng Việt, không ghi đè file có sẵn">Dịch sang tiếng Anh bằng AI</div>
+          <div id="open-en" class="btn hide" role="button" tabindex="0" title="Mở file tiếng Anh bằng ứng dụng soạn văn bản">Mở để sửa</div>
+        </div>
+        <span class="label above">Nơi lưu bản dàn trang</span>
+        <div class="line file"><span id="folder-tag" class="tag">LƯU</span><span id="folder-name" class="grow cut"></span><div id="pick-folder" class="btn" role="button" tabindex="0" title="Mỗi lần dàn, panel tạo một thư mục chương mới ở đây, gồm file InDesign, PSD và tranh">Chọn…</div></div>
+        <span class="label above">Kịch bản cả tập (không bắt buộc)</span>
+        <div class="line file"><span id="book-tag" class="tag">TẬP</span><span id="book-name" class="grow cut"></span>
+          <div id="pick-book-folder" class="btn" role="button" tabindex="0" title="Thư mục có mỗi chương một file .vi.txt">Thư mục…</div>
+          <div id="pick-book-file" class="btn next" role="button" tabindex="0" title="Một file .txt chứa cả tập">File…</div>
+          <div id="clear-book" class="btn next hide" role="button" tabindex="0" title="Không dùng kịch bản cả tập nữa">Bỏ</div>
+        </div>
+        <div class="sub" style="margin-top: 4px">AI đọc để hiểu mạch truyện, chỉ chia trang cho chương này.</div>
+        <span class="label above">Kịch bản hình ảnh, storyboard (không bắt buộc)</span>
+        <div class="line file"><span id="board-tag" class="tag">HÌNH</span><span id="board-name" class="grow cut"></span>
+          <div id="pick-board" class="btn" role="button" tabindex="0" title="File Word kịch bản hình ảnh của chương này: T54_Chuong4_KichBanHinhAnh_Storyboard.docx">Storyboard…</div>
+          <div id="clear-board" class="btn next hide" role="button" tabindex="0" title="Không dùng storyboard nữa. Prompt đã điền được giữ.">Bỏ</div>
+        </div>
+        <div class="sub" style="margin-top: 4px">AI chia trang theo các thẻ hình, panel điền sẵn Prompt hình.</div>
+        <div class="divider"></div>
+        <div class="fields">
+          <div class="field"><span class="label">Tập</span><sp-textfield id="volume" size="s"></sp-textfield></div>
+          <div class="field"><span class="label">Chương</span><sp-textfield id="chapter" size="s"></sp-textfield></div>
+          <div class="field last"><span class="label">Số trang đôi</span><sp-textfield id="target" size="s"></sp-textfield></div>
+        </div>
+        <div id="code" class="sub" style="margin-top: 4px"></div>
+        <div class="sub" style="margin-bottom: 10px">Bỏ trống số trang đôi để AI tự chọn.</div>
+        <span class="label">Chương trọng điểm của tập</span>
+        <div class="segments">
+          <div id="key-auto" class="btn" role="button" tabindex="0">AI đề xuất</div>
+          <div id="key-yes" class="btn" role="button" tabindex="0">Có</div>
+          <div id="key-no" class="btn last" role="button" tabindex="0">Không</div>
+        </div>
+        <div class="sub" style="margin: 4px 0 10px">Chương trọng điểm có hình ở gần hết các trang. Có thay đổi thì bấm Chia lại.</div>
+        <span class="label">Ý muốn cho chương này (không bắt buộc)</span>
+        <textarea id="wish"></textarea>
+        <div class="sub" style="margin-top: 4px">Ví dụ: cảnh nắm tay bà lão cần hình lớn.</div>
+      </div>
+    </div>
+
+    <div id="plan-view" class="hide">
+      <div class="line list-head">
+        <div class="grow">
+          <div class="section-title">Kế hoạch trang</div>
+          <div id="plan-summary" class="sub cut"></div>
+          <div id="plan-place" class="sub cut"></div>
+          <div id="plan-key" class="sub hide"></div>
+          <div id="board-note" class="sub hide"></div>
+          <div id="board-left" class="actions hide" style="margin-top: 4px"></div>
+        </div>
+      </div>
+      <div class="actions plan-actions">
+        <div id="export-plan" class="btn" role="button" tabindex="0" title="Một file nhỏ có lời truyện và cách chia trang, để người khác xem, sửa hoặc tự dàn">Xuất kế hoạch</div>
+        <div id="pack" class="btn hide" role="button" tabindex="0" title="Gom ảnh tham chiếu và tranh vào thư mục chương, để gửi cả thư mục cho người làm tiếp">Đóng gói chương</div>
+      </div>
+      <div id="chapter-draw" class="section hide"></div>
+      <div id="spreads"></div>
+    </div>
+
+    <div class="section">
+      <div class="line">
+        <div class="grow">
+          <div class="section-title">Độ nét tranh</div>
+          <div class="sub cut">Kiểm file chương đang mở trước khi gửi in</div>
+        </div>
+        <div id="check-pictures" class="btn" role="button" tabindex="0" title="Xem từng tranh trong file chương đang ở phía trước, không sửa gì">Kiểm</div>
+      </div>
+      <div id="pictures"></div>
+    </div>
+
+    <div class="section">
+      <div class="line">
+        <div class="grow">
+          <div class="section-title">Đánh số trang</div>
+          <div class="sub cut">Cho từng chương hoặc cả tập, sau khi chốt trang</div>
+        </div>
+        <div id="book-toggle" class="btn quiet" role="button" tabindex="0">Mở</div>
+      </div>
+      <div id="book" class="hide">
+        <div class="fields" style="margin-top: 10px; align-items: flex-end">
+          <div class="field"><span class="label">Trang đầu của chương</span><sp-textfield id="single" size="s"></sp-textfield></div>
+          <div id="number-one" class="btn" role="button" tabindex="0" title="Đánh số file chương đang ở phía trước trong InDesign">Đánh số chương đang mở</div>
+        </div>
+        <div class="sub" style="margin-top: 4px">Số chẵn, theo số cả nhóm đã thống nhất.</div>
+        <div class="divider"></div>
+        <span class="label">Cả tập</span>
+        <div class="sub">Để các chương trong cùng một thư mục, plugin đánh số nối tiếp.</div>
+        <div id="chapters"></div>
+        <div id="book-note" class="sub warning hide"></div>
+        <div class="fields" style="margin-top: 8px; align-items: flex-end">
+          <div class="field"><span class="label">Trang đầu của tập</span><sp-textfield id="first" size="s"></sp-textfield></div>
+          <div id="pick-book" class="btn" role="button" tabindex="0">Chọn thư mục…</div>
+        </div>
+        <div id="number" class="btn on hide" style="margin-top: 8px" role="button" tabindex="0">Đánh số cả tập</div>
+      </div>
+    </div>
+  </main>
+
+  <div id="ruler"></div>
+  <footer>
+    <div id="status"></div>
+    <div class="line">
+      <sp-button id="primary" variant="cta"></sp-button>
+      <div id="second" class="btn" role="button" tabindex="0"></div>
+      <div id="cancel" class="btn hide" role="button" tabindex="0">Hủy</div>
+      <div id="reload" class="btn hide" role="button" tabindex="0">Tải lại panel</div>
+    </div>
+  </footer>
+  <script src="panel.js"></script>
+</body>
+</html>

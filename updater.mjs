@@ -1,5 +1,5 @@
 // Plugin + Connector updates from GitHub Releases, run by the Connector (the panel cannot
-// start programs). A release carries release.json plus one installer ZIP per platform.
+// start programs). Releases carry installer ZIPs and an independent InDesign CCX.
 import { createHash } from 'node:crypto';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osRelease, tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ import { keepPluginStorage, rescueSettings } from './plugin-storage.mjs';
 const releaseJsonUrl = `https://github.com/${releaseRepo}/releases/latest/download/release.json`;
 const releasesPage = `https://github.com/${releaseRepo}/releases`;
 const statePath = join(root, 'app-update.json');
+const indesignStatePath = join(root, 'indesign-install.json');
 const backupDir = join(appDir, 'backup');
 const ccxCopy = join(appDir, 'plugin.ccx');
 const ccxInZip = 'TTPQ AI Studio.ccx';
@@ -502,21 +503,26 @@ async function writeMarker(directory, name) {
   if (directory) await writeFile(join(directory, name), '').catch(() => {});
 }
 
-export async function appUpdate(directory, signal) {
-  const current = await productVersion();
-  const latest = await fetchRelease();
-  if (current && compareVersions(latest.version, current) <= 0) throw new Error('Đang dùng bản mới nhất (' + current + ').');
-  const reason = await blocker(latest);
-  if (reason) throw new Error(reason);
-  const asset = latest.assets[platformKey];
-  if (!/^[\w.-]+\.zip$/.test(asset.name) || !/^[0-9a-f]{64}$/.test(asset.sha256)) throw new Error('release.json có gói không hợp lệ.');
-
-  await writeMarker(directory, 'downloading');
+async function downloadAsset(latest, asset, extension, signal) {
+  if (!asset || !/^[\w.-]+$/.test(asset.name) || !asset.name.endsWith(extension) || !/^[0-9a-f]{64}$/.test(asset.sha256)) {
+    throw new Error('release.json có gói không hợp lệ.');
+  }
   const url = `https://github.com/${releaseRepo}/releases/download/v${latest.version}/${asset.name}`;
   const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]), redirect: 'follow' });
   if (!response.ok) throw new Error('Không tải được ' + asset.name + ' (' + response.status + ').');
   const bytes = Buffer.from(await response.arrayBuffer());
   if (sha256(bytes) !== asset.sha256) throw new Error('Gói tải về sai mã SHA-256, đã hủy cập nhật.');
+  return bytes;
+}
+
+export async function appUpdate(directory, signal, { latest, installPhotoshop = true } = {}) {
+  const current = await productVersion();
+  latest ??= await fetchRelease();
+  if (current && compareVersions(latest.version, current) <= 0) throw new Error('Đang dùng bản mới nhất (' + current + ').');
+  const reason = await blocker(latest);
+  if (reason) throw new Error(reason);
+  await writeMarker(directory, 'downloading');
+  const bytes = await downloadAsset(latest, latest.assets[platformKey], '.zip', signal);
 
   const work = await mkdtemp(join(tmpdir(), 'ttpq-update-'));
   try {
@@ -532,10 +538,97 @@ export async function appUpdate(directory, signal) {
     await backupCurrent();
     for (const name of await payloadFiles(payload)) await copyFile(join(payload, name), join(appDir, name));
     await copyFile(ccx, ccxCopy);
-    const plugin = await installPluginWhenClosed(latest.version, signal, true);
+    const plugin = installPhotoshop ? await installPluginWhenClosed(latest.version, signal, true) : {};
     console.log('[TTPQ] Đã cập nhật ' + current + ' → ' + latest.version + '.');
     await writeMarker(directory, 'restarting');
     return { ok: true, version: latest.version, previous: current, ...plugin, restart: true };
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function indesignRelease(latest) {
+  const panel = latest?.indesign;
+  if (!panel) return null;
+  if (!isVersion(panel.version) || !isVersion(panel.minConnector) ||
+      compareVersions(latest.version, panel.minConnector) < 0) {
+    throw new Error('Bản phát hành InDesign có thông tin phiên bản không hợp lệ.');
+  }
+  return panel;
+}
+
+export async function indesignUpdateInfo(panelVersion, force) {
+  if (!isVersion(panelVersion)) throw new Error('Không đọc được phiên bản panel InDesign.');
+  const info = await appInfo(force);
+  const { latest } = await readState();
+  const panel = indesignRelease(latest);
+  const installed = await readFile(indesignStatePath, 'utf8').then(JSON.parse).catch(() => null);
+  const pending = installed && isVersion(installed.version) && compareVersions(installed.version, panelVersion) > 0;
+  const needsConnector = Boolean(panel && (!info.current || compareVersions(info.current, panel.minConnector) < 0));
+  return {
+    connectorVersion: info.current, latest: panel?.version ?? null,
+    newer: Boolean(panel && compareVersions(panel.version, panelVersion) > 0),
+    needsConnector, minConnector: panel?.minConnector ?? null,
+    blocker: needsConnector ? await blocker(latest) : '',
+    checkError: info.checkError,
+    pendingVersion: pending && installed.state === 'installed' ? installed.version : null,
+    manualCcx: pending && installed.state !== 'installed' && installed.manualCcx && await exists(installed.manualCcx)
+      ? installed.manualCcx : null,
+  };
+}
+
+export async function indesignUpdate(panelVersion, directory, signal) {
+  if (!isVersion(panelVersion)) throw new Error('Không đọc được phiên bản panel InDesign.');
+  const latest = await fetchRelease();
+  const panel = indesignRelease(latest);
+  if (!panel) throw new Error('Bản phát hành hiện tại chưa có gói InDesign.');
+  const current = await productVersion();
+  if (!current || compareVersions(current, panel.minConnector) < 0) {
+    const result = await appUpdate(directory, signal, { latest, installPhotoshop: false });
+    return { ...result, connectorUpdated: true };
+  }
+  if (compareVersions(panel.version, panelVersion) <= 0) throw new Error('Không có bản InDesign mới hơn bản đang chạy.');
+
+  await writeMarker(directory, 'downloading');
+  const bytes = await downloadAsset(latest, panel.asset, '.ccx', signal);
+  const work = await mkdtemp(join(tmpdir(), 'ttpq-indesign-'));
+  try {
+    // Check the host and plugin ID before handing the package to Adobe.
+    await unzip(bytes, work);
+    const manifest = JSON.parse(await readFile(join(work, 'manifest.json'), 'utf8'));
+    if (manifest.id !== 'com.inpaintkit.layout' || manifest.host?.app !== 'ID' || manifest.version !== panel.version) {
+      throw new Error('Gói tải về không khớp panel TTPQ Dàn trang hoặc phiên bản công bố.');
+    }
+    signal.throwIfAborted();
+    const downloads = join(homedir(), 'Downloads');
+    await mkdir(downloads, { recursive: true });
+    const manualCcx = join(downloads, `TTPQ-Dan-Trang-${panel.version}.ccx`);
+    const staging = await mkdtemp(join(downloads, '.ttpq-indesign-'));
+    try {
+      const file = join(staging, 'panel.ccx');
+      await writeFile(file, bytes, { mode: 0o600 });
+      await rename(file, manualCcx);
+    } finally {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+    }
+    const saveInstall = async state => {
+      const temporary = indesignStatePath + '.tmp';
+      await writeFile(temporary, JSON.stringify({ state, version: panel.version, manualCcx }), { mode: 0o600 });
+      await rename(temporary, indesignStatePath);
+    };
+    await saveInstall('manual');
+    await writeMarker(directory, 'installing');
+    const upia = platformKey && await upiaPath();
+    if (!upia) return { version: panel.version, manualCcx, problem: 'Không tìm thấy trình cài plugin Adobe.' };
+    try {
+      signal.throwIfAborted();
+      await run(upia, [platformKey === 'macos' ? '--install' : '/install', manualCcx], signal, 180_000);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return { version: panel.version, manualCcx, problem: 'Adobe chưa cài được gói. Bạn có thể mở bộ cài để thử lại.' };
+    }
+    await saveInstall('installed');
+    return { version: panel.version, pendingRestart: true };
   } finally {
     await rm(work, { recursive: true, force: true }).catch(() => {});
   }

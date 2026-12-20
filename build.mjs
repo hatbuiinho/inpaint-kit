@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Build the Photoshop plugin package (.ccx) and the installer ZIPs for a GitHub Release.
+// Build UXP packages and installer ZIPs for a GitHub Release.
 //
 //   node build.mjs             → dist/TTPQ AI Studio.ccx
+//   node build.mjs --indesign  → dist/TTPQ-Dan-Trang.ccx
 //   node build.mjs --windows   → also dist/TTPQ-AI-Studio-Windows.zip
 //   node build.mjs --macos     → also dist/TTPQ-AI-Studio-macOS.zip
-//   node build.mjs --release   → both ZIPs + dist/release.json (upload all three to the release)
+//   node build.mjs --release   → both ZIPs, InDesign CCX and dist/release.json
 //   node build.mjs --publish   → --release, then create GitHub release vX.Y.Z with gh and upload
 //                                 (add --replace to re-upload files to an existing release)
 //
@@ -20,11 +21,14 @@ const repo = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(repo, 'plugin');
 const distDir = join(repo, 'dist');
 const ccxName = 'TTPQ AI Studio.ccx';
+const indesignCcxName = 'TTPQ-Dan-Trang.ccx';
 const windowsZipName = 'TTPQ-AI-Studio-Windows.zip';
 const macosZipName = 'TTPQ-AI-Studio-macOS.zip';
 const releaseRepo = 'hatbuiinho/inpaint-kit';
 const minNode = '22.0.0';
-const connectorFiles = ['helper.mjs', 'codex.mjs', 'probe.mjs', 'connector-launch.mjs', 'connector-config.mjs', 'updater.mjs', 'plugin-storage.mjs', 'clipboard.mjs', 'ps-agent.mjs', 'rewrite.mjs', 'photoshop.mjs', 'antigravity.mjs', 'chrome.mjs', 'flow.mjs', 'chatgpt.mjs'];
+// Keep this at the oldest Connector that can run the shipped InDesign panel.
+const indesignMinConnector = '0.12.6';
+const connectorFiles = ['helper.mjs', 'codex.mjs', 'claude.mjs', 'probe.mjs', 'connector-launch.mjs', 'connector-config.mjs', 'updater.mjs', 'plugin-storage.mjs', 'clipboard.mjs', 'ps-agent.mjs', 'rewrite.mjs', 'layout.mjs', 'translate.mjs', 'scenes.mjs', 'direction.mjs', 'check.mjs', 'storyboard.mjs', 'picture.mjs', 'figures.mjs', 'photoshop.mjs', 'antigravity.mjs', 'chrome.mjs', 'flow.mjs', 'chatgpt.mjs'];
 const skipped = /^(\.|Thumbs\.db$|Desktop\.ini$)/i;
 
 // ---- ZIP writer (store + deflate, no ZIP64: packages here are small) ----
@@ -147,14 +151,16 @@ function checkReferences(files, read) {
 }
 
 // ---- Build ----
-async function buildCcx() {
-  const manifest = JSON.parse(await readFile(join(pluginDir, 'manifest.json'), 'utf8'));
+async function buildCcx(folder, name, host) {
+  const manifest = JSON.parse(await readFile(join(folder, 'manifest.json'), 'utf8'));
   for (const key of ['id', 'name', 'version', 'main', 'host']) {
     if (!manifest[key]) fail('manifest.json thiếu "' + key + '".');
   }
   if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) fail('Version trong manifest.json phải dạng x.y.z.');
-  const paths = await listFiles(pluginDir);
-  const entries = await Promise.all(paths.map(path => entry(path, relative(pluginDir, path).split(sep).join('/'))));
+  const hosts = Array.isArray(manifest.host) ? manifest.host : [manifest.host];
+  if (hosts.length !== 1 || hosts[0].app !== host) fail('Gói ' + name + ' phải khai báo đúng host ' + host + '.');
+  const paths = await listFiles(folder);
+  const entries = await Promise.all(paths.map(path => entry(path, relative(folder, path).split(sep).join('/'))));
   const names = entries.map(item => item.name);
   if (!names.includes(manifest.main)) fail('Không thấy file main "' + manifest.main + '" trong plugin/.');
   const byName = new Map(entries.map(item => [item.name, item.data.toString('utf8')]));
@@ -163,7 +169,7 @@ async function buildCcx() {
   entries.sort((a, b) => (a.name === 'manifest.json' ? -1 : b.name === 'manifest.json' ? 1 : a.name.localeCompare(b.name)));
   const ccx = zip(entries);
   await mkdir(distDir, { recursive: true });
-  const output = join(distDir, ccxName);
+  const output = join(distDir, name);
   await writeFile(output, ccx);
   return { output, ccx, manifest, names };
 }
@@ -240,15 +246,23 @@ async function releaseNotes(version) {
 }
 
 const size = bytes => (bytes / 1024).toFixed(1) + ' KB';
-try {
-  const { output, ccx, manifest, names } = await buildCcx();
-  console.log('✓ ' + relative(repo, output) + ' · ' + manifest.name + ' ' + manifest.version + ' · ' + names.length +
-    ' file · ' + size(ccx.length));
-  console.log('  ' + names.join(', '));
+function printCcx({ output, ccx, manifest, names }) {
+  console.log('✓ ' + relative(repo, output) + ' · ' + manifest.name + ' ' + manifest.version + ' · ' + names.length + ' file · ' + size(ccx.length));
+}
+
+async function main() {
   const publishing = process.argv.includes('--publish');
   const release = publishing || process.argv.includes('--release');
-  const head = publishing ? publishChecks(manifest.version) : null;
   const kinds = ['windows', 'macos'].filter(kind => release || process.argv.includes('--' + kind));
+  const onlyInDesign = process.argv.includes('--indesign') && !release && !kinds.length;
+  const indesign = release || process.argv.includes('--indesign')
+    ? await buildCcx(join(repo, 'indesign'), indesignCcxName, 'ID') : null;
+  if (indesign) printCcx(indesign);
+  if (onlyInDesign) return;
+  const photoshop = await buildCcx(pluginDir, ccxName, 'PS');
+  printCcx(photoshop);
+  const { ccx, manifest } = photoshop;
+  const head = publishing ? publishChecks(manifest.version) : null;
   const built = [];
   for (const kind of kinds) {
     const result = await buildInstaller(kind, ccx, manifest.version);
@@ -266,14 +280,23 @@ try {
       assets: Object.fromEntries(built.map(item => [item.kind, {
         name: item.name, size: item.data.length, sha256: createHash('sha256').update(item.data).digest('hex'),
       }])),
+      indesign: {
+        version: indesign.manifest.version,
+        minConnector: indesignMinConnector,
+        asset: { name: indesignCcxName, size: indesign.ccx.length, sha256: createHash('sha256').update(indesign.ccx).digest('hex') },
+      },
     };
     await writeFile(join(distDir, 'release.json'), JSON.stringify(info, null, 2) + '\n');
     console.log('✓ dist/release.json');
     if (publishing) {
-      publish(manifest.version, notes, [...built.map(item => item.output), join(distDir, 'release.json')], head);
+      publish(manifest.version, notes, [...built.map(item => item.output), indesign.output, join(distDir, 'release.json')], head);
     } else console.log('\nPhát hành: tạo release với tag v' + manifest.version + ' tại https://github.com/' + releaseRepo +
-      '/releases/new rồi tải lên 3 file: ' + built.map(item => item.name).join(', ') + ', release.json.');
+      '/releases/new rồi tải lên: ' + [...built.map(item => item.name), indesignCcxName, 'release.json'].join(', ') + '.');
   }
+}
+
+try {
+  await main();
 } catch (error) {
   console.error('✗ ' + error.message);
   process.exitCode = 1;

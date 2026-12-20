@@ -10,6 +10,7 @@
 
 const { chamferDistances, softenEdges, NONZERO } = require('./edge-blend.js');
 const { measureSharpness, applySharpness } = require('./sharpness.js');
+const { moveEdge } = require('./edge-seam.js');
 
 const edgeGap = 2; // analysis pixels ignored next to the mask edge
 const minSamples = 400;
@@ -857,6 +858,25 @@ function correctedDifference(rendered, original, width, indices, luts, field) {
   return median(values, values.length, 0.25, 1024);
 }
 
+// The same difference for every analysis cell, less what is only noise or leftover drift.
+function differenceMap(rendered, original, width, height, luts, field, floor) {
+  const out = new Float32Array(width * height);
+  for (let y = 0, index = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, index++) {
+      const shift = field ? fieldAt(field, x, y) : null;
+      let worst = 0;
+      for (let c = 0; c < 3; c++) {
+        let value = rendered[index * 3 + c];
+        if (luts) value = luts[c][value];
+        if (shift) value += shift[c];
+        worst = Math.max(worst, Math.abs(original[index * 3 + c] - value));
+      }
+      out[index] = Math.max(0, worst - floor);
+    }
+  }
+  return out;
+}
+
 function gaussianTable(amount) {
   const table = new Float32Array(65536);
   let seed = 0x9e3779b9;
@@ -964,8 +984,8 @@ function compose(width, height, source, rc, coverage, { transform, luts, field, 
  * @param {number} input.width, input.height  crop size in document pixels
  * @param {{data: Uint8Array, components: number}} input.rendered  model result, crop-aligned
  * @param {{data: Uint8Array, components: number}|null} input.original  original crop pixels
- * @param {Uint8Array} input.coverage  selection mask for the crop (modified when soften > 0)
- * @param {{align?: boolean, colorMatch?: boolean, grain?: boolean, sharpness?: boolean, soften?: number}} input.options
+ * @param {Uint8Array} input.coverage  selection mask for the crop (modified by smartEdge and soften)
+ * @param {{align?: boolean, colorMatch?: boolean, grain?: boolean, sharpness?: boolean, smartEdge?: boolean, soften?: number}} input.options
  * @returns {{rgba: Uint8ClampedArray, report: object}}
  */
 function harmonize({ width, height, rendered, original, coverage, options = {} }) {
@@ -973,9 +993,10 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
   const rc = rendered.components;
   let source = rendered.data;
   const plan = { transform: null, luts: null, field: null, fieldScale: 1, grain: 0 };
+  let difference = null;
   let started = Date.now();
   const lap = name => { const now = Date.now(); report.timings[name] = now - started; started = now; };
-  if (original && (options.align || options.colorMatch || options.grain || options.sharpness)) {
+  if (original && (options.align || options.colorMatch || options.grain || options.sharpness || options.smartEdge)) {
     const oc = original.components;
     const factor = Math.max(1, Math.ceil(Math.max(width, height) / analysisSide));
     const aw = Math.ceil(width / factor);
@@ -1074,6 +1095,13 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
         lap('grain');
       }
       if (report.after == null) report.after = report.before;
+      if (options.smartEdge && !report.misaligned) {
+        difference = {
+          difference: differenceMap(lowRendered, lowOriginal, aw, ah, plan.luts, plan.field, Math.min(8, 1.5 * report.after)),
+          dw: aw, dh: ah, factor,
+        };
+        lap('difference');
+      }
     }
   }
   if (report.missing) {
@@ -1082,6 +1110,11 @@ function harmonize({ width, height, rendered, original, coverage, options = {} }
       const outside = y < plan.rows[0] || y >= plan.rows[1];
       for (let x = 0; x < width; x++, index++) if (outside || x < plan.columns[0] || x >= plan.columns[1]) coverage[index] = 0;
     }
+  }
+  if (difference) {
+    const edge = moveEdge({ coverage, width, height, ...difference, soften: options.soften });
+    if (edge) report.edge = edge;
+    lap('edge');
   }
   if (options.soften) softenEdges(coverage, width, height, options.soften);
   lap('soften');
@@ -1129,6 +1162,7 @@ function describeReport(report) {
     const { before, after } = report.sharpness;
     parts.push('độ nét nền ' + Math.round(before * 100) + '% → ' + Math.round(after * 100) + '% so với ảnh gốc');
   }
+  if (report.edge) parts.push('dời mép, lệch tại mép ' + report.edge.before.toFixed(0) + ' → ' + report.edge.after.toFixed(0));
   if (report.grain) parts.push('thêm grain ' + report.grain.toFixed(1));
   if (report.missing > 0.005) {
     parts.push('model dời khung làm mất ' + Math.max(1, Math.round(report.missing * 100)) +

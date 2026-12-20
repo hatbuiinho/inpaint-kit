@@ -6,6 +6,8 @@ const stylePresets = require('./presets.js');
 const { morphMask, chamferDistances, NONZERO } = require('./edge-blend.js');
 const colorMatch = require('./color-match.js');
 const psTools = require('./ps-tools.js');
+const cropFrame = require('./crop-frame.js');
+const fixRequest = require('./fix-request.js');
 const byId = id => document.getElementById(id);
 const profile = 'sRGB IEC61966-2.1';
 const connectionKey = 'ttpq.connection-folder.v1';
@@ -41,13 +43,12 @@ const referenceRoles = [
 ];
 const aspectRatios = [null, [1, 1], [2, 3], [3, 2]];
 const referenceLimit = 4;
-const cropContextLimit = 4096;
 const modelInputSide = 1024;
-// How large a square picture each model returns, in pixels. Only Flow at 2K draws finer lines
+// Side of the square picture each model returns, in pixels; another shape has as many pixels.
+// Only Flow at 2K draws finer lines
 // when it is also sent a larger picture; Codex answers at the same size whatever it gets.
 const answerSides = { codex: 1254, chatgpt: 1254, antigravity: 1024, flow: 1024 };
 const largeSide = 2048;
-const narrowContext = 0.2; // the least surroundings a result can still be matched to
 const softEnlargement = 1.5; // above this an edit stays visibly softer than the photo
 const paddingRim = 6; // model pixels between the picture and its padding bars
 
@@ -190,73 +191,33 @@ function cropAxis(start, end, side, limit) {
   return [offset, offset + side];
 }
 
-function borderColor(source, width, height, components) {
-  // Flat padding in the crop's own average edge color biases the model's
-  // white balance far less than neutral gray.
-  const total = [0, 0, 0];
-  let count = 0;
-  const add = index => {
-    for (let channel = 0; channel < 3; channel++) total[channel] += source[index * components + channel];
-    count++;
-  };
-  for (let x = 0; x < width; x++) { add(x); add((height - 1) * width + x); }
-  for (let y = 1; y < height - 1; y++) { add(y * width); add(y * width + width - 1); }
-  return total.map(value => Math.round(value / count));
-}
-
-async function encodeSquareCrop(imageData) {
-  const { width, height, components } = imageData;
-  const side = Math.max(width, height);
-  const left = Math.floor((side - width) / 2);
-  const top = Math.floor((side - height) / 2);
-  let padded;
+// rgb: the crop as it is sent, width × height pixels, to be centered in outerWidth × outerHeight.
+async function encodeFrame({ rgb, width, height }, outerWidth, outerHeight) {
+  const { bytes, left, top } = cropFrame.padPixels(rgb, width, height, outerWidth, outerHeight, paddingRim);
+  const imageData = await createImageData(bytes, {
+    width: outerWidth, height: outerHeight, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
+  });
   try {
-    // Photoshop's JPEG encoder rejects alpha, so opaque RGBA pixels are repacked as RGB too.
-    if (width !== height || components === 4) {
-      const source = await imageData.getData({ chunky: true });
-      const fill = borderColor(source, width, height, components);
-      const bytes = new Uint8Array(side * side * 3);
-      for (let offset = 0; offset < bytes.length; offset += 3) {
-        bytes[offset] = fill[0];
-        bytes[offset + 1] = fill[1];
-        bytes[offset + 2] = fill[2];
-      }
-      // Carry the edge pixels a little way into the bars: otherwise enlarging the result
-      // smears the bar color over the canvas edge.
-      for (let y = Math.max(0, top - paddingRim); y < Math.min(side, top + height + paddingRim); y++) {
-        const row = Math.max(0, Math.min(height - 1, y - top)) * width;
-        for (let x = Math.max(0, left - paddingRim); x < Math.min(side, left + width + paddingRim); x++) {
-          const from = (row + Math.max(0, Math.min(width - 1, x - left))) * components;
-          const to = (y * side + x) * 3;
-          bytes[to] = source[from];
-          bytes[to + 1] = source[from + 1];
-          bytes[to + 2] = source[from + 2];
-        }
-      }
-      padded = await createImageData(bytes, {
-        width: side, height: side, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
-      });
-    }
-    const source = await imaging.encodeImageData({ imageData: padded ?? imageData, base64: true });
-    return { source, left, top, width, height, side, padded: width !== height };
+    const source = await imaging.encodeImageData({ imageData, base64: true });
+    return { source, left, top, width, height, outerWidth, outerHeight, padded: width !== outerWidth || height !== outerHeight };
   } finally {
-    padded?.dispose();
+    imageData.dispose();
   }
 }
 
 async function encodeSelectionGuide(selection) {
-  const { crop, square, coverage } = selection;
+  const { crop, sent, coverage } = selection;
   const cropWidth = crop.right - crop.left;
   const cropHeight = crop.bottom - crop.top;
-  const bytes = new Uint8Array(square.side * square.side * 3);
-  const scaleX = square.width / cropWidth;
-  const scaleY = square.height / cropHeight;
+  const bytes = new Uint8Array(sent.outerWidth * sent.outerHeight * 3);
+  const scaleX = sent.width / cropWidth;
+  const scaleY = sent.height / cropHeight;
   // Forward-map every covered pixel so narrow and disconnected selections stay
   // visible in the downscaled guide.
   const column = new Int32Array(cropWidth);
-  for (let x = 0; x < cropWidth; x++) column[x] = Math.min(square.width - 1, Math.floor(x * scaleX)) * 3;
+  for (let x = 0; x < cropWidth; x++) column[x] = Math.min(sent.width - 1, Math.floor(x * scaleX)) * 3;
   for (let y = 0; y < cropHeight; y++) {
-    const row = ((square.top + Math.min(square.height - 1, Math.floor(y * scaleY))) * square.side + square.left) * 3;
+    const row = ((sent.top + Math.min(sent.height - 1, Math.floor(y * scaleY))) * sent.outerWidth + sent.left) * 3;
     const base = y * cropWidth;
     for (let x = 0; x < cropWidth; x++) {
       if (coverage[base + x] < 128) continue;
@@ -265,7 +226,7 @@ async function encodeSelectionGuide(selection) {
     }
   }
   const imageData = await createImageData(bytes, {
-    width: square.side, height: square.side, components: 3, chunky: true,
+    width: sent.outerWidth, height: sent.outerHeight, components: 3, chunky: true,
     colorSpace: 'RGB', colorProfile: profile,
   });
   try {
@@ -291,29 +252,47 @@ function modelSides(provider = currentProvider()) {
     : { input: modelInputSide, answer: answerSides[provider] };
 }
 
-// Side of the square around a selection. Surroundings beyond what the model can answer in full
-// detail would only make the edit softer, so they are given up first, down to a narrow rim.
-function cropSide(doc, extent, context, answerSide) {
-  const rim = Math.max(32, Math.ceil(extent * 0.04));
-  const around = share => extent + Math.max(32, Math.ceil(extent * share));
-  const asked = Math.min(around(context), cropContextLimit);
-  const sharp = Math.min(asked, Math.max(answerSide, Math.min(around(narrowContext), cropContextLimit)));
-  const contextSide = Math.max(extent + rim, sharp);
-  // A crop larger than the canvas needs padding bars, which the model tends to
-  // fill by re-framing the image. Give up some context to stay square instead,
-  // as long as at least the narrowest context setting (20%) is left.
-  const canvasSide = Math.min(doc.width, doc.height);
-  return canvasSide >= extent * 1.2 ? Math.min(Math.max(extent, contextSide), canvasSide)
-    : Math.min(Math.max(doc.width, doc.height), Math.max(extent, contextSide));
+function ruleFor(provider = currentProvider()) {
+  return cropFrame.frameRule(provider, { flowShapes: account?.editShapes === true });
+}
+
+function planCrop(doc, selection, context, provider) {
+  return cropFrame.planFrame({
+    doc: { width: doc.width, height: doc.height }, selection, context, rule: ruleFor(provider), answerSide: modelSides(provider).answer,
+  });
+}
+
+// Codex and ChatGPT were measured at their full answer size only for long pictures; a square gains nothing from it.
+function inputSide(provider, { width, height }) {
+  const { input, answer } = modelSides(provider);
+  return width !== height && ruleFor(provider).kind === 'free' ? answer : input;
 }
 
 const times = value => value.toFixed(1).replace('.', ',') + '×';
 
-function enlargementNote(doc, { width, height }) {
+function plannedCrop(doc, { width, height }, context = Number(byId('context-amount').value) / 100) {
   const grow = 2 * Math.max(0, Number(byId('mask-amount').value));
-  const { answer } = modelSides();
-  const enlarged = cropSide(doc, Math.ceil(Math.max(width, height)) + grow, narrowContext, answer) / answer;
-  return enlarged >= softEnlargement ? enlarged : 0;
+  return planCrop(doc, { width: Math.min(doc.width, width + grow), height: Math.min(doc.height, height + grow) }, context);
+}
+
+// Why the context that is sent can be less than the one that was set; empty when it is not.
+function contextNote(asked, used) {
+  const percent = Math.round(used * 100);
+  return percent < asked ? 'đặt ' + asked + '%, tự giảm còn ' + percent + '% vì vùng chọn lớn so với ảnh model trả về hoặc canvas; kéo cao hơn không đổi ảnh gửi' : '';
+}
+
+// The context that will really be sent, next to the one that was set.
+// needless: the model already answers this selection in full detail with the usual least context.
+function showContext(used, needless) {
+  const asked = Number(byId('context-amount').value);
+  const text = asked + '%' + (used !== undefined && Math.round(used * 100) < asked ? ' → dùng ' + Math.round(used * 100) + '%' : '');
+  if (byId('context-value').textContent !== text) byId('context-value').textContent = text;
+  const low = asked >= 100 * cropFrame.narrowContext ? ''
+    : needless ? 'vùng chọn này không phải phóng nên giảm dưới 20% không nét hơn, chỉ dễ lệch màu ở mép'
+      : 'nét hơn với vùng lớn, nhưng dễ lệch màu ở mép';
+  const note = low || (used === undefined ? '' : contextNote(asked, used));
+  const line = note ? note.charAt(0).toUpperCase() + note.slice(1) + '.' : '';
+  if (byId('context-note').textContent !== line) byId('context-note').textContent = line;
 }
 
 function refreshSelectionSize() {
@@ -322,6 +301,8 @@ function refreshSelectionSize() {
   let name = 'Chưa mở ảnh';
   let warning = '';
   let advice = '';
+  let used;
+  let needless = false;
   try {
     if (app.documents.length) {
       const doc = app.activeDocument;
@@ -332,17 +313,25 @@ function refreshSelectionSize() {
         const { width, height } = selectionSize(bounds);
         warning = selectionWarning(doc, bounds);
         label = width + ' × ' + height + ' px' + (warning ? ' · ' + warning : '');
-        const enlarged = warning ? 0 : enlargementNote(doc, { width, height });
-        if (enlarged) {
+        const plan = warning ? null : plannedCrop(doc, { width, height });
+        const enlarged = plan?.enlarged ?? 0;
+        used = plan?.context;
+        needless = Boolean(plan) && plannedCrop(doc, { width, height }, cropFrame.narrowContext).enlarged <= 1;
+        if (enlarged >= softEnlargement) {
           label += ' · phóng ' + times(enlarged) + ', sẽ mềm';
           advice = 'Vùng này lớn hơn ảnh model trả về nên phải phóng ' + times(enlarged) + ' khi ghép. Khoanh vùng nhỏ hơn' +
             (modelSides().answer < largeSide ? ' hoặc chọn Flow 2K' : '') + ' để nét hơn.';
+        }
+        if (plan && width > height * cropFrame.longest && ruleFor().kind === 'free' && account?.flow && account.editShapes) {
+          label += ' · dài hơn 3:1, nên dùng Flow 2K';
+          advice = (advice ? advice + ' ' : '') + 'Codex và ChatGPT chỉ giữ đúng tỉ lệ đến 3:1 nên phải gửi thêm nhiều cảnh trên dưới. Flow 2K nhận đến 8:1 nên nét hơn.';
         }
       }
     }
   } catch {
     label = 'Chưa đọc được vùng chọn';
   }
+  showContext(used, needless);
   const size = byId('selection-size');
   const message = (compact ? '' : 'Vùng chọn: ') + label;
   if (size.textContent !== message) size.textContent = message;
@@ -423,7 +412,7 @@ async function readPixels(options, maxSide) {
 
 // Photoshop trims empty margins, so the pixels are placed back in the exact crop
 // before generating the JPEG. transparency stays undefined for a fully opaque crop.
-async function encodeCrop(pixels, crop, inputSide) {
+async function encodeCrop(pixels, crop, { outerWidth, outerHeight, width: outWidth, height: outHeight }) {
   const { left, top, right, bottom } = pixels.sourceBounds;
   const { width, height, components } = pixels.imageData;
   if (pixels.level || width !== right - left || height !== bottom - top ||
@@ -433,9 +422,6 @@ async function encodeCrop(pixels, crop, inputSide) {
   }
   const cropWidth = crop.right - crop.left;
   const cropHeight = crop.bottom - crop.top;
-  const scale = Math.min(1, inputSide / Math.max(cropWidth, cropHeight));
-  const outWidth = Math.max(1, Math.round(cropWidth * scale));
-  const outHeight = Math.max(1, Math.round(cropHeight * scale));
   const source = await pixels.imageData.getData({ chunky: true });
   const rgb = new Uint8Array(outWidth * outHeight * 3);
   const transparency = new Uint8Array(cropWidth * cropHeight);
@@ -472,17 +458,54 @@ async function encodeCrop(pixels, crop, inputSide) {
       rgb[offset + 2] = Math.round(blue / divisor);
     }
   }
-  const imageData = await createImageData(rgb, {
-    width: outWidth, height: outHeight, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
-  });
-  try {
-    return { square: await encodeSquareCrop(imageData), transparency: transparent ? transparency : undefined };
-  } finally {
-    imageData.dispose();
-  }
+  const content = { rgb, width: outWidth, height: outHeight };
+  return { sent: await encodeFrame(content, outerWidth, outerHeight), content, transparency: transparent ? transparency : undefined };
 }
 
-async function captureSelection({ withGuide, context, maskAmount, keepSelection = true, sides = modelSides('codex') }) {
+// Where the selection's center is in the picture that is sent, in percent.
+function centerOf({ bounds, crop, sent }) {
+  const at = (from, to, start, end, offset, size, outer) =>
+    Math.round(100 * (offset + (from + to - 2 * start) * size / (2 * (end - start))) / outer);
+  return {
+    x: at(bounds.left, bounds.right, crop.left, crop.right, sent.left, sent.width, sent.outerWidth),
+    y: at(bounds.top, bounds.bottom, crop.top, crop.bottom, sent.top, sent.height, sent.outerHeight),
+  };
+}
+
+// The selection as another model can take it: as it was sent the first time, or with bars around it.
+// The crop itself stays, because the document may have changed since.
+async function reframeSelection(selection, provider) {
+  const { content, frame, crop } = selection;
+  const rule = ruleFor(provider);
+  if (cropFrame.acceptedRatio(rule, frame.width, frame.height)) return selection;
+  const size = { width: crop.right - crop.left, height: crop.bottom - crop.top };
+  // A huge "document" leaves the shape to the model's limits alone.
+  const plan = { frame: cropFrame.frameAround(rule, size.width, size.height, { width: Infinity, height: Infinity }), crop: size };
+  // Never larger than the pixels that were kept.
+  const kept = Math.sqrt(plan.frame.width * plan.frame.height) * content.width / size.width;
+  const out = cropFrame.sentSize(plan, Math.min(kept, inputSide(provider, plan.frame)));
+  out.width = Math.min(out.width, content.width, out.outerWidth);
+  out.height = Math.min(out.height, content.height, out.outerHeight);
+  return core.executeAsModal(async () => {
+    const rgb = out.width === content.width && out.height === content.height ? content.rgb
+      : shrinkPixels(content.rgb, content.width, content.height, 3, out.width, out.height);
+    const next = { ...selection, frame: plan.frame };
+    next.sent = await encodeFrame({ rgb, width: out.width, height: out.height }, out.outerWidth, out.outerHeight);
+    if (selection.guide) next.guide = await encodeSelectionGuide(next);
+    return Object.assign(next, centerOf(next));
+  }, { commandName: 'InpaintKit: Chuẩn bị ảnh cho model khác' });
+}
+
+// The pictures of an edit and, for Flow, the shape to ask for.
+function framePayload({ sent, guide, frame }, provider) {
+  const ratio = cropFrame.acceptedRatio(ruleFor(provider), frame.width, frame.height);
+  return {
+    source: sent.source, selectionGuide: guide,
+    aspectRatio: provider === 'flow' && account?.editShapes && Array.isArray(ratio) ? ratio : undefined,
+  };
+}
+
+async function captureSelection({ withGuide, context, maskAmount, keepSelection = true, provider = 'codex' }) {
   return core.executeAsModal(async () => {
     if (!app.documents.length) throw new Error('Mở ảnh cần sửa trong Photoshop.');
     const doc = app.activeDocument;
@@ -504,13 +527,11 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
       bottom: Math.min(doc.height, Math.max(selected.bottom, soft.bottom) + grow),
     };
     const { width, height } = selectionSize(bounds);
-    const extent = Math.ceil(Math.max(width, height));
     // Limit extra context, not the selection itself. Keep this geometry in
     // document pixels so the generated edit can be aligned to the original mask.
     // Even a huge selection keeps a rim of surroundings to line the result up with.
-    const side = cropSide(doc, extent, context, sides.answer);
-    const cropWidth = Math.min(side, doc.width);
-    const cropHeight = Math.min(side, doc.height);
+    const plan = planCrop(doc, { width, height }, context, provider);
+    const { width: cropWidth, height: cropHeight } = plan.crop;
     const [left, right] = cropAxis(bounds.left, bounds.right, cropWidth, doc.width);
     const [top, bottom] = cropAxis(bounds.top, bounds.bottom, cropHeight, doc.height);
     const crop = { left, top, right, bottom };
@@ -524,19 +545,18 @@ async function captureSelection({ withGuide, context, maskAmount, keepSelection 
       colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: false,
     };
     const pixels = await imaging.getPixels(pixelOptions);
-    let square;
-    let transparency;
+    let encoded;
     try {
-      ({ square, transparency } = await encodeCrop(pixels, crop, sides.input));
+      encoded = await encodeCrop(pixels, crop, cropFrame.sentSize(plan, inputSide(provider, plan.frame)));
     } finally {
       pixels.imageData.dispose();
     }
-    const x = Math.round(100 * (square.left + (bounds.left + bounds.right - 2 * left) * square.width / (2 * cropWidth)) / square.side);
-    const y = Math.round(100 * (square.top + (bounds.top + bounds.bottom - 2 * top) * square.height / (2 * cropHeight)) / square.side);
+    const { sent, content, transparency } = encoded;
     const selection = {
-      id: doc.id, width: doc.width, height: doc.height, side, crop, square, x, y, coverage, transparency,
-      selectionWidth: width, selectionHeight: height, bounds, usedContext: side / extent - 1,
+      id: doc.id, width: doc.width, height: doc.height, frame: plan.frame, crop, sent, content, coverage, transparency,
+      selectionWidth: width, selectionHeight: height, bounds, usedContext: plan.context,
     };
+    Object.assign(selection, centerOf(selection));
     if (withGuide || transparency) selection.guide = await encodeSelectionGuide(selection);
     if (keepSelection) await saveSelectionChannel(doc);
     return selection;
@@ -769,15 +789,18 @@ async function importImage(bytes, selection, generation) {
       const before = app.activeDocument?.id;
       const result = await app.open(file);
       try {
-        if (result.width !== result.height) throw new Error('Ảnh trả về không vuông; không ghép để tránh làm méo ảnh.');
-        const enlarged = selection.side / result.width;
-        if (result.width !== selection.side) await result.resizeImage(selection.side, selection.side);
+        const { crop, sent, frame } = selection;
+        if (!cropFrame.sameShape(result, frame)) {
+          throw new Error('Ảnh trả về sai tỉ lệ (' + result.width + '×' + result.height + ', cần tỉ lệ ' + frame.width + '×' + frame.height +
+            '); không ghép để tránh làm méo ảnh. Chạy lại hoặc chọn model khác.');
+        }
+        const enlarged = Math.sqrt(frame.width * frame.height / (result.width * result.height));
+        if (result.width !== frame.width || result.height !== frame.height) await result.resizeImage(frame.width, frame.height);
         lap('open');
-        const { crop, square, side } = selection;
         const width = crop.right - crop.left;
         const height = crop.bottom - crop.top;
-        const left = Math.min(side - width, Math.round(square.left * side / square.side));
-        const top = Math.min(side - height, Math.round(square.top * side / square.side));
+        const left = Math.min(frame.width - width, Math.round(sent.left * frame.width / sent.outerWidth));
+        const top = Math.min(frame.height - height, Math.round(sent.top * frame.height / sent.outerHeight));
         const pixels = await imaging.getPixels({
           documentID: result.id,
           sourceBounds: { left, top, right: left + width, bottom: top + height },
@@ -791,7 +814,7 @@ async function importImage(bytes, selection, generation) {
           }
           const coverage = selection.coverage.slice();
           const options = selection.blend;
-          const original = options.align || options.colorMatch || options.grain || options.sharpness
+          const original = options.align || options.colorMatch || options.grain || options.sharpness || options.smartEdge
             ? selection.original ?? await readOriginalCrop(selection) : null;
           lap('read');
           let report;
@@ -856,7 +879,7 @@ async function run(action) {
   if (busy) return;
   busy = true;
   const buttons = ['connect', 'edit', 'generate', 'submit', 'preview-send', 'customize', 'save-preset', 'paste-preset', 'choose-profile-folder',
-    'aspect-ratio', 'output-target', 'selection-guide', 'edge-blend', 'color-match', 'align-result', 'sharpness-match', 'grain-match',
+    'aspect-ratio', 'output-target', 'selection-guide', 'smart-edge', 'edge-blend', 'color-match', 'align-result', 'sharpness-match', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
     'cmyk-profile', 'cmyk-intent', 'swap-action', 'fill-action', 'recent-toggle', 'provider-toggle', 'variant-toggle'].map(byId)
@@ -940,9 +963,21 @@ function setStage(text) {
   if (phase.textContent !== text) phase.textContent = text;
 }
 
-function editPrompt(selection, prompt, shadow) {
-  let text = 'Keep the crop square and preserve its pixel framing. ';
-  if (selection.square.padded) {
+// Codex and ChatGPT keep a long shape when told its ratio and size; Flow is also set to it in its menu.
+function framePrompt({ frame, sent }, provider) {
+  if (frame.width === frame.height) return 'Keep the crop square and preserve its pixel framing. ';
+  const rule = ruleFor(provider);
+  const ratio = cropFrame.acceptedRatio(rule, frame.width, frame.height);
+  const size = cropFrame.answerSize(frame.width, frame.height, modelSides(provider).answer);
+  return 'Keep the exact ' + (Array.isArray(ratio) ? ratio.join(':') : size.width + ':' + size.height) +
+    ' width-to-height ratio of attachment 1' + (rule.kind === 'free' ? ' (' + size.width + ' x ' + size.height + ' pixels)' : '') +
+    ' in the output image and preserve its pixel framing: do not make it square, do not crop it, and do not extend it. ' +
+    (sent.padded ? '' : 'Do not add bars or borders. ');
+}
+
+function editPrompt(selection, prompt, shadow, provider) {
+  let text = framePrompt(selection, provider);
+  if (selection.sent.padded) {
     text += 'Any flat solid-color padding bars are alignment guides: keep them in place and do not edit them. ';
   }
   text += `The selected area's center is about ${selection.x}% from the left and ${selection.y}% from the top. `;
@@ -1002,7 +1037,7 @@ async function buildEditRequest({ instruction, fill, swap, context, maskAmount, 
   const shadowWanted = byId('cast-shadow').checked;
   let selection;
   try {
-    selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection, sides: modelSides() });
+    selection = await captureSelection({ withGuide: byId('selection-guide').checked, context, maskAmount, keepSelection, provider: currentProvider() });
   } catch (error) {
     throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
   }
@@ -1012,17 +1047,19 @@ async function buildEditRequest({ instruction, fill, swap, context, maskAmount, 
   // Kept with the task, so the same area can be run again with other words.
   const preset = selectedPreset;
   const refs = [...references];
-  const { square, x, y } = selection;
+  const { sent, frame, x, y } = selection;
+  // Not the selection itself: a task that has let go of its pictures must not be kept alive by this.
+  const view = { sent: { padded: sent.padded }, frame, x, y };
   const swapped = swap ? swapTargets(instruction, refs) : [];
-  const promptFor = text => {
+  const promptFor = (text, provider = currentProvider(), shown = view) => {
     // Words changed later ("✎") may leave the name out; it is still the same swap.
     const targets = !swap ? [] : /(?:^|[\s(])@/.test(text) ? swapTargets(text, refs) : swapped;
     const request = targets.length
       ? characterSwapPrompt(text, targets.map(index => ({ name: refs[index].character, number: index + 1 })))
       : selectionEditPrompt(text, fill);
-    return editPrompt({ square: { padded: square.padded }, x, y }, canvasContext +
+    return editPrompt(shown, canvasContext +
       stylePresets.compose(request, targets.length || !text ? '' : preset) + (text ? characterBindings(refs, targets) : ''),
-    shadowWanted && !targets.length && Boolean(text));
+    shadowWanted && !targets.length && Boolean(text), provider);
   };
   const opaque = !selection.transparency;
   selection.blend = {
@@ -1030,12 +1067,12 @@ async function buildEditRequest({ instruction, fill, swap, context, maskAmount, 
     align: opaque && byId('align-result').checked,
     sharpness: opaque && byId('sharpness-match').checked,
     grain: opaque && byId('grain-match').checked,
+    smartEdge: opaque && byId('smart-edge').checked,
     soften: softenEdges
       ? Math.min(24, Math.floor(Math.min(selection.selectionWidth, selection.selectionHeight) * 0.035)) : 0,
   };
   const payload = {
-    source: selection.square.source,
-    selectionGuide: selection.guide,
+    ...framePayload(selection, currentProvider()),
     prompt: promptFor(instruction),
     // The swap prompt defines exactly which traits to take from the target profile.
     ...(swapped.length ? { referenceRoles: refs.map((ref, index) => swapped.includes(index) ? '' : ref.role ?? '') } : {}),
@@ -1073,8 +1110,9 @@ async function showSendPreview() {
   });
   const { crop } = selection;
   byId('send-preview-info').textContent = images.length + ' ảnh · vùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) +
-    ' px, từ điểm (' + crop.left + ', ' + crop.top + ') · gửi ở ' + selection.square.side + '×' + selection.square.side +
-    ' px. Đổi vùng chọn hoặc cài đặt thì bấm xem lại.';
+    ' px, từ điểm (' + crop.left + ', ' + crop.top + ') · gửi ở ' + selection.sent.outerWidth + '×' + selection.sent.outerHeight +
+    ' px · ngữ cảnh ' + (contextNote(Number(byId('context-amount').value), selection.usedContext) || byId('context-amount').value + '%') +
+    '. Đổi vùng chọn hoặc cài đặt khác thì bấm xem lại.';
   byId('send-preview').hidden = false;
   return '';
 }
@@ -1098,7 +1136,7 @@ const originalsLimit = 400 * 1024 * 1024;
 function heldBytes() {
   const buffers = new Set(); // runs of the same area share these
   for (const { selection } of tasks) {
-    for (const buffer of [selection?.original?.data, selection?.coverage, selection?.transparency]) if (buffer) buffers.add(buffer);
+    for (const buffer of [selection?.original?.data, selection?.content?.rgb, selection?.coverage, selection?.transparency]) if (buffer) buffers.add(buffer);
   }
   return [...buffers].reduce((sum, buffer) => sum + buffer.length, 0);
 }
@@ -1123,7 +1161,7 @@ async function keepOriginal(selection) {
   const { crop, blend } = selection;
   const size = (crop.right - crop.left) * (crop.bottom - crop.top) * 4;
   makeRoom(size);
-  if (!blend.align && !blend.colorMatch && !blend.grain && !blend.sharpness) return;
+  if (!blend.align && !blend.colorMatch && !blend.grain && !blend.sharpness && !blend.smartEdge) return;
   if (heldBytes() + size > originalsLimit) return;
   selection.original = await core.executeAsModal(() => readOriginalCrop(selection), { commandName: 'InpaintKit: Đọc ảnh gốc' });
 }
@@ -1171,9 +1209,13 @@ async function createImage(edit) {
     task.note = 'Vùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) + ' px · ngữ cảnh ' +
       Math.round(Math.min(context, request.selection.usedContext) * 100) + '% · mask ' + (maskAmount > 0 ? '+' : '') + maskAmount + ' px';
     payload = request.payload;
+    if (task.provider === 'flow' && cropFrame.touchesWatermark({ coverage: task.selection.coverage, frame: task.selection.frame,
+      crop: { width: crop.right - crop.left, height: crop.bottom - crop.top } })) {
+      warning += ' ⚠ Vùng chọn phủ chỗ Flow đóng dấu ngôi sao (góc dưới phải ảnh gửi), dấu có thể dính vào kết quả.';
+    }
     const overlaps = ({ bounds: a }, { bounds: b }) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     if (tasks.some(other => taskActive(other) && other.selection?.id === task.selection.id && overlaps(other.selection, task.selection))) {
-      warning = ' ⚠ Vùng này chồng lên một tác vụ chưa xong, ảnh mới sẽ không thấy kết quả đó.';
+      warning += ' ⚠ Vùng này chồng lên một tác vụ chưa xong, ảnh mới sẽ không thấy kết quả đó.';
     }
   } else {
     const ratioIndex = generationChoice['aspect-ratio'];
@@ -1330,7 +1372,7 @@ async function gatherForRewrite() {
   } catch (error) {
     throw new Error('Không đọc được vùng chọn: ' + errorMessage(error), { cause: error });
   }
-  return { ...request, source: selection.square.source, selectionGuide: selection.guide };
+  return { ...request, source: selection.sent.source, selectionGuide: selection.guide };
 }
 
 // The pictures of a task as they were sent the first time.
@@ -1603,7 +1645,7 @@ function closeRerun(task) {
 }
 
 // Every model gets a task of its own, so one that fails or waits does not hold up the others.
-function rerunTask(task, instruction, providers, count) {
+async function rerunTask(task, instruction, providers, count) {
   if (!task.request) throw new Error('Tác vụ này không còn giữ ảnh gốc. Chọn lại vùng rồi chạy mới.');
   if (!instruction && !task.fill && !task.swap) throw new Error(task.edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
   const free = taskLimit - tasks.filter(taskActive).length;
@@ -1614,13 +1656,21 @@ function rerunTask(task, instruction, providers, count) {
   if (targetId != null && (!target || (task.edit && (target.width !== task.selection.width || target.height !== task.selection.height)))) {
     throw new Error('Tài liệu gốc đã đóng hoặc đổi kích thước. Chọn lại vùng rồi chạy mới.');
   }
+  const { edit, title, fill, swap, request, referenceNames, promptFor, generation, preview, documentName, note } = task;
+  // All of them are ready before the first one starts.
+  const runs = [];
   for (const provider of providers) {
-    const { edit, title, fill, swap, request, referenceNames, promptFor, selection, generation, preview, documentName, note } = task;
+    const selection = edit ? await reframeSelection(task.selection, provider) : undefined;
+    runs.push({ provider, selection });
+  }
+  for (const { provider, selection } of runs) {
     addTask({
       edit, title, fill, swap, request, referenceNames, promptFor, selection, generation, preview, documentName, note, instruction,
       provider, providerLabel: providerName(provider), compared: providers.length > 1,
       timing: { ...task.timing },
-      payload: { ...request, prompt: promptFor(instruction), ...providerSettings(provider) },
+      payload: {
+        ...request, ...(edit ? framePayload(selection, provider) : {}), prompt: promptFor(instruction, provider, selection), ...providerSettings(provider),
+      },
     }, edit ? count : 1);
   }
   closeRerun(task);
@@ -2753,6 +2803,11 @@ function renderPresets() {
   showPreset();
 }
 
+// Presets made or changed in the InDesign panel. Never while one is being edited here.
+async function syncPresets() {
+  if (byId('preset-editor').hidden && await stylePresets.sync() && byId('preset-editor').hidden) renderPresets();
+}
+
 function showPreset() {
   const preset = presetChoices.find(item => item.id === selectedPreset);
   byId('preset-note').textContent = preset?.style ?? '';
@@ -2823,7 +2878,7 @@ function applyStatus(reply, session) {
     auth, plan: reply.plan ?? null, email: reply.email ?? null, workspace: reply.workspace ?? null,
     limits: reply.limits ?? null, codexVersion: reply.codexVersion ?? null,
     connectorVersion: reply.connectorVersion ?? null, installed: reply.installed ?? null,
-    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent), rewrite: Boolean(reply.rewrite), rewriteSwap: Boolean(reply.rewriteSwap),
+    pluginInstall: reply.pluginInstall ?? null, pluginTools: Boolean(reply.pluginTools), clipboard: Boolean(reply.clipboard), photoshopRestart: Boolean(reply.photoshopRestart), photoshopAgent: Boolean(reply.photoshopAgent), rewrite: Boolean(reply.rewrite), rewriteSwap: Boolean(reply.rewriteSwap), editShapes: Boolean(reply.editShapes),
     flow: Boolean(reply.flow), chatWeb: Boolean(reply.chatWeb), antigravity: Boolean(reply.antigravity), antigravityInstall: Boolean(reply.antigravityInstall),
     parallelImages: reply.parallelImages ?? null,
   };
@@ -3977,7 +4032,7 @@ byId('task-clear').addEventListener('click', () => { for (const task of tasks.fi
 byId('send-preview-close').addEventListener('click', closeSendPreview);
 byId('submit').addEventListener('click', () => run(() => toolsMode ? runPhotoshopAgent() : createImage(editMode)));
 for (const [id, key, fallback] of [
-  ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
+  ['smart-edge', 'ttpq.smart-edge', true], ['edge-blend', 'ttpq.edge-blend', true], ['color-match', 'ttpq.color-match', true],
   ['align-result', 'ttpq.align', true], ['sharpness-match', 'ttpq.sharpness', true],
   ['grain-match', 'ttpq.grain', true], ['cast-shadow', 'ttpq.shadow', false],
   ['selection-guide', 'ttpq.selection-guide', true],
@@ -4008,7 +4063,11 @@ for (const [id, key, labelId, format] of [
   if (saved !== null && Number.isFinite(Number(saved))) input.value = saved;
   const show = () => { byId(labelId).textContent = format(Number(input.value)); };
   input.addEventListener('input', show);
-  input.addEventListener('change', () => { savedSettings.set(key, String(input.value)); show(); });
+  input.addEventListener('change', () => {
+    savedSettings.set(key, String(input.value));
+    show();
+    if (!busy && !byId('send-preview').hidden) void run(showSendPreview); // an open preview follows the sliders
+  });
   show();
 }
 byId('recolor').addEventListener('click', () => run(async () => {
@@ -4210,6 +4269,7 @@ function showSettings(open, page = null) {
     return;
   }
   if (!wasOpen) settingsAccount = null;
+  if (!wasOpen) syncPresets();
   layoutPanel();
   const tab = settingsTabs.find(item => item.pages.includes(page));
   openSettings(tab?.id ?? settingsTab, tab?.id === 'accounts' ? page : undefined);
@@ -4837,6 +4897,42 @@ for (const action of ['fill', 'swap']) {
   });
 }
 
+// A place to repair, sent by the InDesign panel: the PSD comes up with the area selected and the words filled
+// in. The user looks at both and starts it. Waits until nothing else is being done here.
+const fixDoneKey = 'ttpq.fix-request-done'; // of this computer only, not a setting
+let fixBusy = false;
+async function takeFixRequest() {
+  if (busy || fixBusy || importing) return;
+  fixBusy = true;
+  try {
+    const request = fixRequest.accept(await savedSettings.readShared(fixRequest.fileName), localStorage.getItem(fixDoneKey));
+    if (!request || busy || importing) return;
+    let ready = true;
+    await run(async () => {
+      try {
+        ready = await fixRequest.prepare(request);
+      } catch (error) {
+        localStorage.setItem(fixDoneKey, request.id); // not again and again
+        throw new Error('Không mở được ' + request.name + ' để sửa: ' + errorMessage(error), { cause: error });
+      }
+      if (!ready) return 'Đang chờ mở ' + request.name + '.psd…';
+      localStorage.setItem(fixDoneKey, request.id);
+      showSettings(false);
+      setMode(true);
+      setSelectionAction('');
+      if (request.prompt) byId('prompt').value = request.prompt;
+      updatePromptComposer();
+      return {
+        text: request.region
+          ? request.name + ': ' + request.issue + ' Xem lại vùng chọn (phủ cả chỗ cũ và chỗ mới, không cắt ngang mặt hay tay) và mô tả, rồi bấm Sửa vùng chọn. Xong thì lưu PSD và bấm Cho chữ ôm lại theo tranh trong InDesign.'
+          : request.name + ': ' + (request.issue ? request.issue + ' ' : '') + 'Khoanh vùng cần sửa rồi mô tả. Đường gióng là khung chữ và gáy sách. Xong thì lưu PSD và bấm Cho chữ ôm lại theo tranh trong InDesign.',
+      };
+    });
+  } finally {
+    fixBusy = false;
+  }
+}
+
 function updateSubmitLabel() {
   renderLevel();
   if (toolsMode) {
@@ -4895,6 +4991,7 @@ renderVariantButtons();
 renderProvider();
 setupPromptGrip();
 renderPresets();
+syncPresets();
 chooseEffort('');
 renderReferences();
 renderHistory();
@@ -4940,6 +5037,7 @@ run(async () => {
   }
 }).then(() => useChatWeb() ? loadChatWeb() : useFlow() ? loadFlow() : useAntigravity() ? loadAntigravity() : undefined).then(() => loadAppInfo(false, true));
 setInterval(refreshConnection, 15_000);
+setInterval(takeFixRequest, 2500);
 setInterval(refreshSelectionSize, 350);
 layoutPanel();
 setInterval(layoutPanel, 350); // in case UXP does not report a resize of the panel

@@ -106,7 +106,11 @@ try {
       await new Promise(resolveWait => setTimeout(resolveWait, 1500));
       await stop();
       await start();
-    } else await start();
+    } else {
+      // The macOS app opens silently. Only opening it again, while the Connector runs, shows its window.
+      if (command === '--open' && await running()) console.log('CONNECTOR_RUNNING');
+      await start();
+    }
     console.log(root);
   }
 } catch (error) {

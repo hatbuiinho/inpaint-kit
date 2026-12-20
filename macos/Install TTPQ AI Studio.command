@@ -85,17 +85,25 @@ cat > "$SCRIPT" <<APPLESCRIPT
 on run
   set launchCommand to "export PATH=" & quoted form of "$RUNTIME/bin" & ":\$PATH; " & quoted form of "$NODE" & " " & quoted form of "$LAUNCHER"
   try
-    do shell script launchCommand & " 2>&1"
-    display dialog "Connector đang chạy ở nền." & return & return & "Trong Photoshop: Plugins → TTPQ AI Studio." with title "TTPQ Connector" buttons {"Dừng", "OK"} default button "OK" giving up after 8
+    set answer to do shell script launchCommand & " --open 2>&1"
+    if answer does not contain "CONNECTOR_RUNNING" then return -- just started: stay out of sight
+    activate
+    display dialog "Connector đang chạy ở nền." & return & return & "Photoshop và InDesign tự kết nối." with title "TTPQ Connector" buttons {"Dừng", "OK"} default button "OK" giving up after 8
     if button returned of result is "Dừng" then do shell script launchCommand & " --stop 2>&1"
   on error messageText number errorNumber
-    if errorNumber is not -128 then display alert "Không mở được TTPQ Connector" message messageText
+    if errorNumber is not -128 then
+      activate
+      display alert "Không mở được TTPQ Connector" message messageText
+    end if
   end try
 end run
 APPLESCRIPT
 rm -rf "$APP"
 osacompile -o "$APP" "$SCRIPT" >> "$LOG" 2>&1 || fail 'Không tạo được ứng dụng TTPQ Connector.'
 rm -f "$SCRIPT"
+# No Dock icon or menu bar: it only starts the Connector, which runs in the background.
+/usr/bin/plutil -replace LSUIElement -bool true "$APP/Contents/Info.plist" >> "$LOG" 2>&1 || true
+/usr/bin/codesign --force --sign - "$APP" >> "$LOG" 2>&1 || true
 cat > "$INSTALL/install.json" <<JSON
 { "platform": "darwin", "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)", "macApp": "$APP" }
 JSON

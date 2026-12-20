@@ -119,7 +119,7 @@ Bộ cài macOS chưa ký/notarize: người dùng mở bằng chuột phải �
    - **Khớp độ nét**: ảnh model trả về nhỏ hơn vùng cắt thì phải phóng to nên mềm hơn nền. Panel so độ nét của nền ở hai ảnh, ưu tiên phần sát vùng chọn, rồi làm nét phần sửa (hoặc làm mềm, nếu kết quả nét hơn). Bù tốt đến khoảng 2×; chi tiết model không vẽ thì không tạo lại được.
    - **Khớp grain**: thêm hạt nhiễu để vùng sửa không bị "mịn nhựa" so với ảnh gốc.
    - **Hòa mép**: làm mềm mask phía trong mép vùng chọn.
-   - **Ngữ cảnh**: phần ảnh gửi thêm quanh vùng chọn (20–150%, tự giảm, nhưng không dưới 20%, khi vùng cắt vượt quá canvas hoặc lớn hơn cỡ ảnh model trả về). Rộng hơn giúp model bắt ánh sáng tốt hơn nhưng phần sửa có ít điểm ảnh hơn.
+   - **Ngữ cảnh**: phần ảnh gửi thêm quanh vùng chọn, tính theo cạnh dài và bằng nhau ở bốn phía (5–150%, tự giảm, thường không dưới 20%, khi vùng cắt vượt quá canvas hoặc nhiều điểm ảnh hơn ảnh model trả về). Panel ghi mức dùng thật, ví dụ "50% → dùng 20%". Đặt dưới 20% thì dùng đúng mức đó: vùng rất lớn nét hơn một chút nhưng dễ lệch màu ở mép, vùng nhỏ thì không lợi gì. Rộng hơn giúp model bắt ánh sáng tốt hơn nhưng phần sửa có ít điểm ảnh hơn.
    - **Mở rộng / thu mask**: ±px trước khi gửi, không đổi vùng chọn trong Photoshop.
    - **Số biến thể**: chạy nhiều lượt cùng lúc (trong giới hạn bên dưới), gom vào group `InpaintKit · Biến thể`.
    - **Hòa màu lại layer đang chọn**: thêm Curves `InpaintKit · Khớp màu` clip vào layer kết quả. Chỉnh sửa được và không phá ảnh. Chỉ dùng được với layer có mask tạo từ bản 0.3.0 trở lên, vì layer phải còn pixel ngoài mask để đo màu.
@@ -208,10 +208,17 @@ mask gốc vẫn ở lại Photoshop và bảo vệ phần ngoài vùng chọn. 
 bản đồ để dùng cách chỉ dẫn bằng tâm vùng chọn như trước. Bản đồ, vai trò
 tham chiếu và lựa chọn tỉ lệ cần Connector cùng bản với panel; sau khi
 cập nhật, dừng rồi mở lại Connector.
-Vùng cắt ngang hoặc dọc được đệm thành hình vuông khi gửi, rồi bỏ đệm khi
-ghép vào Photoshop. Ảnh gửi đi được thu nhỏ còn tối đa 1024 px mỗi cạnh nếu
-cần (2048 px với Flow 2K; thử 6 lượt ngày 18/12/2026 thì Flow 2K vẽ nét hơn rõ, còn Codex vẫn trả 1254 px và không nét hơn); kết quả được phóng về kích thước vùng cắt gốc và ghép bằng mask gốc.
-Plugin không ghép ảnh trả về không vuông. **Hòa mép** mặc định bật khi sửa vùng chọn:
+Vùng cắt giữ hình dạng của vùng chọn thay vì luôn là hình vuông, nên vùng dài nét hơn:
+- **Codex, ChatGPT**: từ 1:3 đến 3:1; vùng gần vuông vẫn gửi vuông. Vùng dài hơn được nới về 3:1.
+- **Flow**: tỉ lệ gần nhất trong 1:1, 5:4, 4:3, 3:2, 16:9, 21:9, 4:1, 8:1. Vùng dọc còn gửi vuông vì chưa thử. Cần Connector cùng bản với panel; bản cũ thì Flow vẫn gửi vuông.
+- **Antigravity**: luôn vuông.
+
+Panel nới bằng ảnh thật quanh vùng chọn trước, chỉ đệm màu phẳng khi canvas không đủ, rồi bỏ đệm khi
+ghép vào Photoshop. Chạy lại bằng model khác dùng đúng ảnh đã gửi và đệm thêm nếu model đó không nhận tỉ lệ cũ.
+Vùng chọn phủ chỗ Flow đóng dấu ngôi sao (góc dưới phải ảnh gửi) thì panel báo trước.
+Ảnh vuông gửi đi được thu nhỏ còn tối đa 1024 px mỗi cạnh nếu
+cần, ảnh dài gửi Codex và ChatGPT tối đa khoảng 1,57 triệu điểm ảnh (bằng 2048×2048 với Flow 2K; thử 6 lượt ngày 18/12/2026 thì Flow 2K vẽ nét hơn rõ, còn Codex vẫn trả 1254 px và không nét hơn); kết quả được phóng về kích thước vùng cắt gốc và ghép bằng mask gốc.
+Plugin không ghép ảnh trả về sai tỉ lệ đã gửi quá 2%. **Hòa mép** mặc định bật khi sửa vùng chọn:
 cân nhẹ màu theo dải biên và làm mềm về phía trong mask, không mở rộng
 vùng chỉnh. Có thể tắt khi cần mép cứng hoặc muốn giữ nguyên màu GPT
 trả về. Model vẫn có thể thay đổi hình học bên trong mask.
@@ -314,3 +321,155 @@ các thao tác định sẵn, không chạy được code tùy ý trong Photosho
 - Panel: cần kiểm chứng quyền thư mục đã lưu khi đóng mở Photoshop.
 - Launcher: đã thử khởi động nền, mở lại không tạo bản thứ hai và dừng trên
   macOS. Bộ cài Windows và gói CCX cần kiểm thử cài đặt trên máy Windows thật.
+
+## Panel InDesign: TTPQ Dàn trang
+
+Thư mục `indesign/`. Panel đọc kịch bản song ngữ của một chương, nhờ AI chia trang đôi, rồi tạo
+tài liệu InDesign có chữ, vùng vẽ và PSD tạm đã link sẵn. Cần InDesign 2025 trở lên và font Minion Pro.
+
+1. Cần Connector 0.12.6 trở lên: cài bộ cài mới, Connector sẽ chạy ẩn mỗi khi đăng nhập máy và dùng chung
+   với panel Photoshop. Khi nó chưa chạy: nút **Mở Connector**, hoặc tự mở khi bấm **Chia trang bằng AI**.
+2. Tải `TTPQ-Dan-Trang.ccx` từ [GitHub Releases](https://github.com/hatbuiinho/inpaint-kit/releases), mở bằng
+   Creative Cloud để cài, rồi chọn **Plug-Ins → TTPQ Dàn trang** trong InDesign. Nếu trước đó chạy bản phát triển
+   qua UXP Developer Tools, bấm **Unload** ở đó trước khi dùng bản CCX.
+   Để cập nhật, vào **Cài đặt → Cập nhật**. Nếu Adobe không tự cài được, chọn **Mở bộ cài .ccx**.
+   Lưu tài liệu rồi mở lại InDesign nếu panel yêu cầu; Connector không tự đóng InDesign.
+3. Chọn hai file `.txt` (Việt, Anh): dòng đầu là tiêu đề, mỗi dòng sau là một đoạn, lời thoại bắt đầu
+   bằng `-`. Hai file phải khớp từng đoạn.
+   Chỉ có bản tiếng Việt thì bấm **Dịch sang tiếng Anh bằng AI**: panel tạo `<tên>.en.txt` cạnh file tiếng
+   Việt, không ghi đè file có sẵn. Các chương đã có đủ hai bản trong cùng thư mục (`*.vi.txt`, `*.en.txt`)
+   được dùng làm mẫu tên riêng, xưng hô và giọng văn. Nên đọc lại bản dịch trước khi chia trang.
+4. Điền số tập và số chương. Panel tự tạo mã: tập 54 chương 1 là `T54_C1`, hình là `T54_C1.01`,
+   `T54_C1.02`… theo thứ tự trang. Chương đã dàn với mã cũ (`T53_B`) vẫn mở được và đổi sang mã mới khi Dàn lại. Tên file kịch bản có số chương thì ô Chương tự điền.
+5. Không bắt buộc: ở dòng **TẬP**, chọn kịch bản tiếng Việt của cả tập, là thư mục có mỗi chương một file
+   `chuongN.vi.txt` hoặc một file `.txt` chung. AI đọc để hiểu mạch truyện và các chi tiết lặp lại giữa các
+   chương, nhưng chỉ chia trang cho chương đang làm. File của chương luôn là chuẩn; chỗ khác với bản cả tập
+   được báo lại.
+6. **Chương trọng điểm của tập:** để AI đề xuất, hoặc chọn Có / Không theo ý cả nhóm.
+7. Bấm **Chia trang bằng AI**, chỉnh lại nếu cần, rồi bấm **Dàn trang**. Mỗi trang đôi ghi lý do AI chọn;
+   trang có **Nối với chương N** thì bỏ được từng liên kết.
+   Sau khi dàn, nút **Tới trang** trên mỗi thẻ hiện trang đôi đó trong InDesign.
+8. Vẽ tranh ngay trong từng trang đôi sau khi dàn. Mỗi trang mở ra có một hàng nút cho bước kế tiếp (nút xanh), rồi ba tab:
+   **Hình** để xem, **Prompt** cho mọi thứ đưa vào hình (prompt, nhân vật, đạo diễn, phong cách, thẻ storyboard), **Trang** cho chữ và kiểu trang.
+   **Phác thô trang này** / **Phác lại trang này** vẽ riêng một trang (1 lượt); ghi chỗ muốn đổi vào ô **Muốn đổi gì khi phác lại?** trước khi bấm. Bản đẹp đã có vẫn giữ.
+   Trong **Cách khác…** có **Vẽ 4 phương án** (một lượt vẽ). Cả bốn hiện kèm chữ thật của trang; **Xem lớn** mở bằng ứng dụng xem ảnh của máy. Chọn một, ghi chỗ muốn đổi, bấm **Vẽ bản đẹp** (một lượt nữa),
+   rồi **Đặt vào trang**: tranh thành layer mới trong PSD, chữ ôm theo nhân vật. Mỗi lượt gửi tối đa 4 ảnh, kể cả
+   sơ đồ trang. Các kiểu hai cảnh vẽ từng cảnh riêng rồi ghép. Style Preset và
+   thư mục profile nhân vật chọn trong **Cài đặt › Thư viện**, dùng chung với panel Photoshop.
+   Ô **Prompt hình** nhận prompt tự viết, tiếng Việt hoặc tiếng Anh; để trống thì AI tự nghĩ. **Tối ưu prompt** viết
+   prompt từ nội dung trang hoặc viết rõ hơn prompt của bạn. **Xem 4 ý tưởng trước** cho sửa từng ý bằng chữ rồi mới
+   vẽ. **Vẽ thẳng bản đẹp** bỏ qua bước nháp. **Xem prompt đầy đủ** mở đúng nội dung sẽ gửi đi.
+
+   **Chính / Phụ:** nhân vật Chính gửi kèm ảnh profile; nhân vật Phụ chỉ có mô tả ngoại hình bằng chữ, dùng chung cho cả
+   chương (`nhan-vat.json`), cần giống thì đổi nhân vật sau bằng panel Photoshop. Quá 4 ảnh thì giữ Đức Phật trước, rồi
+   theo thứ tự trong danh sách.
+   **Sửa cục bộ:** tranh đã đặt mà chỉ sai một chỗ thì mở PSD, sửa đúng vùng đó bằng panel Photoshop, lưu, rồi bấm **Cho
+   chữ ôm lại theo tranh**. Chữ chỉ chạy lại ở trang có thay đổi gần chữ. PSD cần được lưu với Maximize Compatibility.
+   Đặt một bản đẹp khác thì layer mới che các chỗ đã sửa.
+   Nút **Sửa trong Photoshop** mở đúng PSD. Bấm ở một lỗi cụ thể thì panel TTPQ AI Studio chọn sẵn vùng, đặt đường gióng ở
+   khung chữ và gáy sách, điền mô tả; bạn xem lại rồi tự bấm chạy. Panel Photoshop cần đang mở.
+
+9. **Vẽ cả chương** (phía trên danh sách trang đôi, sau khi dàn), làm lần lượt:
+   Ô **Tinh thần chương** ghi không khí chung (tối đa 300 ký tự, lưu ở `tinh-than.json` trong thư mục chương), gửi kèm mọi hình của
+   chương. Prompt riêng của từng trang được ưu tiên hơn.
+   1. **Đạo diễn cả chương:** AI đọc cả chương rồi giao cỡ cảnh, góc máy, ánh sáng, cảm xúc cho từng trang và báo chỗ
+      lặp. Mở trang để chỉnh; trang đã chỉnh được giữ khi đạo diễn lại. Không tốn lượt vẽ.
+   2. **Phác thô:** mỗi lượt vẽ phác 4 trang khác nhau, có chữ thật. Duyệt ở **Duyệt storyboard**: bấm vào thẻ để tới trang đó trong InDesign, **Mở** để cuộn tới trang đôi trong panel; trang chưa đạt thì sửa
+      prompt rồi **Phác lại**. **Đặt … phác đã duyệt vào PSD** chỉ đặt các trang đã duyệt; **Đặt cả … phác vào PSD để xem** cho lật xem cả chương; bản đẹp đặt sau sẽ thay phác. PSD có
+      phần đã sửa trong Photoshop thì hai nút này bỏ qua; mở trang, bấm **Đặt phác vào PSD** để phác thành layer trên cùng, các layer cũ vẫn còn. Trang then chốt dùng **4 nháp** để có 4 phương án.
+   3. **Bản đẹp:** vẽ từ phác thô đã duyệt hoặc nháp đã chọn, mỗi trang một lượt. Trang có phác thô chưa duyệt không được
+      chọn sẵn; trang chưa có phác hay nháp thì vẽ thẳng theo Prompt hình.
+   4. **Duyệt tranh:** **Kiểm lỗi** cho AI soát mặt, tay, nhân vật so với profile, chữ và dấu lạ; trang có lỗi xếp lên đầu. AI
+      không tự sửa và không xét dung mạo, oai nghi Đức Phật. Bấm **Duyệt in** từng trang, rồi **Đặt … trang đã duyệt**.
+
+   Bấm số để thêm bớt trang. Trang lỗi vẫn được chọn sẵn để làm lại. Hình đã vẽ xong trước khi lỗi thì được dùng lại, miễn là nhóm trang, prompt và chữ chưa đổi.
+   Trong lúc chạy, nếu bạn mở hộp thoại trong InDesign (Save, Place, Export…) thì panel chờ đến khi đóng rồi làm tiếp.
+
+**Hạn mức Codex:** **Cài đặt › Tài khoản** hiện tài khoản ChatGPT, phần đã dùng của từng hạn mức và giờ đặt lại, giống panel Photoshop. Mở tab là số được đọc lại; đăng nhập và đổi tài khoản vẫn làm ở panel Photoshop.
+
+**Tạo ảnh bằng Google Flow (thử nghiệm):** mở **Cài đặt › Tạo ảnh**, chọn **Flow** và cỡ ảnh (nên dùng 2K để in), rồi làm
+3 bước Đăng nhập, Cho phép, Kết nối. Đã thiết lập ở panel Photoshop thì chỉ cần **Kiểm tra**. Nghĩ ý tưởng và viết
+prompt vẫn dùng Codex, nên vẫn cần đăng nhập ChatGPT. Khi vẽ song song, Connector mở tối đa 3 tab Flow, với các dự án
+“TTPQ AI Studio”, “TTPQ AI Studio 2” và “TTPQ AI Studio 3”.
+
+Có sẵn kịch bản hình ảnh của chương (file Word `T54_Chuong4_KichBanHinhAnh_Storyboard.docx`, do skill
+*kich-ban-hinh-anh* viết ra) thì bấm **Storyboard…** ở phần Kịch bản:
+
+- Panel đọc từng thẻ hình, tự khớp với đoạn trong kịch bản tiếng Việt. File của chương khác thì báo, không nhận.
+- Trang viền đỏ là lỗi phải sửa, như chữ không vừa. Dòng **Gợi ý** chỉ nói về nhịp và chỗ cho hình: bấm **Giữ như vậy** nếu bạn muốn thế.
+  Nhịp được xét theo cỡ hình trên trang, và theo cỡ cảnh sau khi **Đạo diễn cả chương**; cùng kiểu trang mà hình khác nhau thì không nhắc.
+- Bốn kiểu trang chỉ chọn bằng tay, AI không tự chọn khi chia trang: **Hai cảnh, nhân vật lớn**, **So le ngược**, **Hai cảnh, chữ dưới** và **Nhân vật một góc**.
+  Hai kiểu có nhân vật lớn có thêm mục **Nhân vật lớn ở** để chọn trang trái, trang phải (hoặc cả hai với kiểu hai cảnh); đổi xong thì dàn lại trang.
+  Chữ cao quá 340 pt thì panel không tự chọn kiểu có nhân vật lớn, và gợi ý đổi nếu bạn chọn tay. Nhân vật vẽ to quá thì chữ hiện đủ,
+  đè lên hình; trang báo “Thiếu chỗ cho chữ, cần phác lại” và không tự được đặt vào PSD khi chạy cả chương.
+- **So le** và **Hai cảnh**: hai thẻ khác nhau trên một trang đôi, mỗi thẻ một trang, không khung: hai cảnh hòa vào một nền chung và chữ nằm trên nền đó. Chỉ hợp khi hai cảnh có quan hệ:
+  trước và sau, đáp lại nhau, cùng lúc, hoặc đối chiếu. Mỗi hình chỉ được khoảng một góc trang, nên ảnh chủ ★ không ghép được và thẻ ưu tiên A bị nhắc.
+  Khi chia trang, AI chỉ ra các cặp có quan hệ, panel chỉ ghép khi nhịp trang có lợi, nên nhiều chương không có trang nào ghép sẵn.
+  Muốn ghép bằng tay: để lời của hai thẻ về cùng một trang đôi, mở tab **Prompt**, mục thẻ storyboard, bấm **Ghép với … thành hai cảnh** ở thẻ chưa dùng.
+  Vẽ: **Vẽ cả hai cảnh** tốn 2 lượt, **Vẽ lại cảnh này** tốn 1 lượt và giữ cảnh kia; lật bản hay ghép lại theo chữ mới không tốn lượt.
+  Phác thô vẽ cả hai cảnh trong một lượt; trang này không có bước đạo diễn. Đổi kiểu trang thì tranh đã vẽ được cất đi, đổi lại thì hiện ra.
+- **Một cảnh rộng, chữ dưới** (bản thử, chọn tay): hình ở trên, chữ dồn xuống chân trang, chứa khoảng 70% lượng chữ của **Một cảnh rộng**.
+- **Chữ trên nền tĩnh**: cho trang nhiều chữ nằm sát một trang hình cùng nơi, cùng giờ, khi lật sang trang trắng thì hụt không khí
+  (đêm mưa, hồi tưởng, chia tay). Tranh chỉ là tường, trời, sương hay mặt nước, không có người. AI đánh dấu đoạn nào cần, panel chọn trang;
+  muốn đặt tay thì đổi ở **Kiểu trang**. Nền được vẽ thẳng bản đẹp, sau trang hình bên cạnh, lấy màu và ánh sáng theo tranh đó. Tốn 1 lượt vẽ.
+- **Chia trang bằng AI** chia theo thẻ: thẻ ưu tiên A nào cũng có hình và đủ chỗ, ảnh chủ ★ được chỗ rộng nhất. Nên chỉ để 3–4 thẻ
+  ưu tiên A mỗi chương, vì cảnh nào cũng quan trọng thì không cảnh nào nổi lên. **Chia nháp** cũng chia theo thẻ, không dùng AI. Bố cục
+  16:9 của thẻ được xếp lại cho trang đôi có chữ. Chọn storyboard sau khi đã chia thì cách chia trang giữ nguyên.
+- Ô **Prompt hình** được điền từ khoảnh khắc, bối cảnh, tư thế, điện ảnh và mục cần tránh. Prompt bạn đã viết không bị thay.
+- Trang đôi hiện đủ các mục của thẻ đang dùng. Sửa mục nào thì Prompt hình đổi theo, kể cả trước khi dàn trang; file Word
+  giữ nguyên, chọn lại file thì các mục trở về như trong Word. Mục **Nối cảnh** chỉ dùng cho **Đạo diễn cả chương**.
+- Thẻ chưa có trang được liệt kê ở đầu Kế hoạch trang. Trong trang đôi có **Dùng thẻ này** và **Thêm trang toàn hình cho thẻ**.
+
+Làm nhiều chương xen kẽ: thẻ **Chương đang làm** ở đầu panel liệt kê các chương trong Nơi lưu bản dàn trang và những nơi
+đã mở trước đây, kèm tiến độ và giờ lưu.
+
+- Mỗi chương có một thư mục riêng ngay khi chia trang xong, và tự lưu sau mỗi lần chỉnh. Cần đã chọn Nơi lưu và điền số tập, số chương.
+- Bấm **Mở** để chuyển chương, **Chương mới** để làm chương khác. Chương đang làm được cất vào thư mục của nó; mở lại thì còn
+  nguyên trang đang xem, ý muốn, storyboard, kịch bản cả tập và phong cách.
+- File InDesign còn chỗ chưa lưu thì panel hỏi trước khi chuyển. **Hiện bản cũ** liệt kê các bản nháp trước của cùng chương. **Xem thư mục** mở nơi lưu trong Finder.
+
+Giao việc cho người khác:
+
+- **Xuất kế hoạch:** một file nhỏ có lời truyện, cách chia trang và mô tả hình, không có tranh. Người nhận bấm
+  **Nhận file kế hoạch…** ở thẻ Chương đang làm.
+- **Đóng gói chương:** gom ảnh tham chiếu, profile đã dùng và tranh link từ nơi khác vào thư mục chương. Bạn tự nén hoặc chép
+  thư mục đó để gửi. Người nhận giải nén, bấm **Nhận thư mục chương…** ở thẻ Chương đang làm; panel nối lại link tranh, báo thiếu font hay thiếu hình.
+- Mỗi chương một người sửa tại một thời điểm. `ke-hoach.json` ghi tên tài khoản máy và giờ lưu; nếu người khác
+  vừa lưu cùng thư mục, panel báo và không ghi đè.
+
+Đổi kiểu trang, nền hay chuyển đoạn sau khi dàn thì bấm **Dàn lại trang này**: chỉ các trang đã đổi được dựng lại trong file
+InDesign đang có. Thêm, bớt trang đôi hoặc đổi lời nhiều thì **Dàn lại cả chương** vào thư mục mới. Bản mới mang theo tranh đã vẽ, kể cả chỗ sửa bằng
+Photoshop; trang nào đổi chữ thì có nút **Kiểm lại với chữ mới** (không tốn lượt vẽ). Sau khi dàn, panel đọc lời
+truyện từ `kich-ban/` trong thư mục chương. **Chia lại** tạo kế hoạch mới và không mang tranh theo.
+
+Không cần biết số trang khi làm từng chương: mỗi chương tạm đánh số từ trang 2. Khi đã chốt, mở
+**Đánh số trang** ở cuối panel:
+
+- **Từng chương:** mở file chương, điền trang đầu cả nhóm đã thống nhất (số chẵn), bấm **Đánh số chương đang
+  mở**. Panel báo luôn trang bắt đầu của chương kế tiếp. File có chỗ chưa lưu thì người dùng tự Save.
+- **Cả tập:** để các chương trong một thư mục, điền trang đầu của tập, chọn thư mục, bấm **Đánh số cả tập**.
+  Panel lấy bản nháp mới nhất của mỗi chương, kiểm tra hết rồi mới ghi số trang và lưu.
+
+Đầu panel có trạng thái Connector và hai ô **Model**, **Effort** của Codex, lấy theo tài khoản đang đăng
+nhập. **Tự động** dùng model mặc định với effort Medium. Nút **Dừng** dừng Connector; nó dùng chung với panel Photoshop nên panel hỏi
+lại khi còn việc đang chạy. Đăng nhập ChatGPT vẫn làm trong panel Photoshop.
+
+Mỗi lần dàn tạo một thư mục `<mã chương>_ban-nhap-N` mới, không ghi đè bản cũ; lần dàn đầu dùng thư mục chương đã có từ lúc chia trang. Trong đó có file
+`.indd`, `hinh/` (PSD), `kich-ban/`, `ve/` (nháp và bản đẹp), `tham-chieu/` (sau khi đóng gói) và
+`ke-hoach.json`. Đường dẫn bên trong là tương đối, nên chép thư mục đi đâu cũng mở được.
+
+- `plan.js`: template, sức chứa, kiểm tra kế hoạch; không phụ thuộc InDesign.
+- `arrange.js`: so mọi cách ngắt trang của cả chương bằng chữ đã đo, theo mạch truyện AI đánh dấu (đoạn liền ý, chỗ nên ngắt,
+  khoảnh khắc đáng vẽ), rồi lấy cách tốt nhất. Các mức điểm nằm ở đầu file.
+- `volume.js`: mã chương, tìm và xếp thứ tự các chương, đọc kịch bản cả tập.
+- `engine.js`: đo chữ, dựng trang, đánh số trang cả tập. `psd.js`: ghi PSD tạm. `connector.js`: gửi việc cho Connector.
+- `chapter.js`: đọc, ghi và xuất kế hoạch; đường dẫn tương đối; nhận ra trang đã đổi sau lần dàn.
+- `draw.js`, `draw-plan.js`, `draw-pages.js`, `draw-view.js`: các bước vẽ, prompt và chữ ôm hình, phần InDesign, giao diện.
+- `draw-batch.js`: hàng đợi khi vẽ nhiều trang cùng lúc.
+- `figures.mjs` (Connector): tìm nhân vật trong tranh để chữ tránh. macOS dùng Vision có sẵn; Windows hỏi Codex, mỗi bản đẹp một lần.
+- `scenes.mjs` (Connector): viết ý tưởng, prompt và bố cục. `scene-staging` đổi cỡ cảnh cho vừa phần trang trống và trả về ô của từng người để `draw-plan.js` vẽ bóng lên sơ đồ.
+- `storyboard.js`: khớp thẻ hình với đoạn và trang, viết prompt từ thẻ. `storyboard.mjs` (Connector): đọc file Word.
+- `scenes.mjs`, `picture.mjs` (Connector): nghĩ 4 phương án; cắt nháp, dò vật cản của chữ, thêm layer vào PSD.
+- `translate.js`: file bản dịch và chương mẫu. `translate.mjs` (Connector): prompt dịch, kiểm tra đủ từng đoạn.
+- `layout.mjs` (Connector): prompt chia trang. AI chỉ trả về số đoạn, không trả về lời văn để in.
+  Liên kết với chương khác chỉ được giữ khi câu trích có thật trong kịch bản cả tập.

@@ -38,6 +38,16 @@ async function connectorFolder() {
   return entry?.isFolder ? entry : null;
 }
 
+// Another file of the Connector's folder, or null.
+async function readShared(name) {
+  try {
+    const file = (await (await connectorFolder())?.getEntries())?.find(entry => entry.isFile && entry.name === name);
+    return file ? JSON.parse(await file.read()) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Null when there is no file; throws when the folder cannot be read.
 async function readValues(folder) {
   const file = (await folder.getEntries()).find(entry => entry.isFile && entry.name === fileName);
@@ -90,4 +100,4 @@ async function restore() {
   return restored;
 }
 
-module.exports = { get, set, remove, save, restore };
+module.exports = { get, set, remove, save, restore, readShared };

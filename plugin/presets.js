@@ -33,13 +33,32 @@ module.exports = (() => {
       throw new Error('Chỉ dẫn phong cách tối đa ' + maxStyleLength + ' ký tự.');
     }
     if (preset) {
-      Object.assign(preset, { name, style });
+      Object.assign(preset, { name, style, at: Date.now() });
     } else {
       id = 'custom-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-      presets.push({ id, name, style });
+      presets.push({ id, name, style, at: Date.now() });
     }
     savedSettings.set(storageKey, JSON.stringify(presets));
     return id;
+  }
+
+  // Takes the presets written in the InDesign panel (indesign/styles.js); of one that both have, the one
+  // saved last. True when something changed.
+  async function sync() {
+    const theirs = (await savedSettings.readShared('style-presets.json'))?.presets;
+    if (!Array.isArray(theirs)) return false;
+    const presets = loadCustom();
+    let changed = false;
+    for (const { id, name, style, at } of theirs.filter(Boolean)) {
+      if (typeof id !== 'string' || !id.startsWith('custom-') || typeof name !== 'string' || typeof style !== 'string') continue;
+      const mine = presets.find(preset => preset.id === id);
+      if (mine && (at || 0) <= (mine.at || 0)) continue;
+      if (mine) Object.assign(mine, { name, style, at });
+      else presets.push({ id, name, style, at });
+      changed = true;
+    }
+    if (changed) savedSettings.set(storageKey, JSON.stringify(presets));
+    return changed;
   }
 
   function compose(prompt, id) {
@@ -48,5 +67,5 @@ module.exports = (() => {
     return prompt + '\n\nStyle guidance (apply only where compatible with the requested change): ' + preset.style;
   }
 
-  return { list, save, compose, maxStyleLength };
+  return { list, save, sync, compose, maxStyleLength };
 })();

@@ -483,8 +483,9 @@
             <span class="slider-label">Ngữ cảnh quanh vùng chọn</span>
             <span id="context-value" class="slider-value">50%</span>
           </div>
-          <input id="context-amount" type="range" min="20" max="150" step="10" value="50" aria-label="Ngữ cảnh quanh vùng chọn">
+          <input id="context-amount" type="range" min="5" max="150" step="5" value="50" aria-label="Ngữ cảnh quanh vùng chọn">
           <div class="slider-scale"><span>Hẹp · chi tiết hơn</span><span>Rộng · khớp sáng hơn</span></div>
+          <span id="context-note" class="option-hint flush"></span>
         </div>
 
         <div class="divider"></div>
@@ -504,6 +505,10 @@
         <div class="option">
           <sp-checkbox id="grain-match" checked>Khớp grain</sp-checkbox>
           <span class="option-hint">Thêm hạt nhiễu cho giống ảnh gốc</span>
+        </div>
+        <div class="option">
+          <sp-checkbox id="smart-edge" checked>Mép thông minh</sp-checkbox>
+          <span class="option-hint">Dời mép vào trong, tới chỗ ảnh mới và ảnh gốc giống nhau nhất</span>
         </div>
         <div class="option">
           <sp-checkbox id="edge-blend" checked>Hòa mép</sp-checkbox>

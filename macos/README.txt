@@ -13,6 +13,7 @@ CÀI ĐẶT (3 bước)
 
 Connector tự chạy khi đăng nhập máy (nếu bạn chọn Y lúc cài). Khi cần mở tay:
 ứng dụng "TTPQ Connector" trong thư mục Applications của bạn, hoặc nút "Mở Connector" trong panel.
+Connector chạy ẩn. Mở ứng dụng lần nữa khi nó đang chạy sẽ hiện hộp thoại có nút Dừng.
 
 CẬP NHẬT
 Panel tự kiểm tra bản mới mỗi ngày. Khi có, vào Cài đặt → Phiên bản → "Cập nhật".

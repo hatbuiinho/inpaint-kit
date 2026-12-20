@@ -48,7 +48,7 @@ export function encodePng(pixels, width, height, components) {
   ]);
 }
 
-function run(command, args, env) {
+export function run(command, args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...env } });
     let errors = '';
