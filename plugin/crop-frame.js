@@ -135,15 +135,24 @@ function padPixels(rgb, width, height, outerWidth, outerHeight, rim) {
 }
 
 // Flow stamps a star near the lower right corner: centered 17% of the shorter side from both edges and
-// about 7% wide on the three wide pictures measured. True when the edit would take it along.
-function touchesWatermark({ coverage, crop, frame }) {
+// about 7% wide on the three wide pictures measured. This is where it can be, in crop pixels.
+function watermarkBox({ crop, frame }) {
   const short = Math.min(frame.width, frame.height);
   const offsetX = Math.floor((frame.width - crop.width) / 2);
   const offsetY = Math.floor((frame.height - crop.height) / 2);
   const from = (size, offset) => Math.max(0, Math.floor(size - short * 0.22) - offset);
   const to = (size, offset, limit) => Math.min(limit, Math.ceil(size - short * 0.12) - offset);
-  for (let y = from(frame.height, offsetY); y < to(frame.height, offsetY, crop.height); y++) {
-    for (let x = from(frame.width, offsetX); x < to(frame.width, offsetX, crop.width); x++) {
+  return {
+    left: from(frame.width, offsetX), top: from(frame.height, offsetY),
+    right: to(frame.width, offsetX, crop.width), bottom: to(frame.height, offsetY, crop.height),
+  };
+}
+
+// True when the edit would take the star along.
+function touchesWatermark({ coverage, crop, frame }) {
+  const box = watermarkBox({ crop, frame });
+  for (let y = box.top; y < box.bottom; y++) {
+    for (let x = box.left; x < box.right; x++) {
       if (coverage[y * crop.width + x]) return true;
     }
   }
@@ -151,5 +160,5 @@ function touchesWatermark({ coverage, crop, frame }) {
 }
 
 module.exports = {
-  frameRule, frameAround, planFrame, sentSize, acceptedRatio, sameShape, answerSize, padPixels, touchesWatermark, longest, narrowContext,
+  frameRule, frameAround, planFrame, sentSize, acceptedRatio, sameShape, answerSize, padPixels, watermarkBox, touchesWatermark, longest, narrowContext,
 };

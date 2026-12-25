@@ -68,7 +68,7 @@
     #mode-note { font-size: 11px; color: #a9adb8; }
     #reference-note:empty, #preset-note:empty, #status:empty { display: none; }
     #status { display: block; max-height: 54px; overflow-y: auto; }
-    #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #provider-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
+    #status:empty, #actions[hidden], #job-state[hidden], #preset-editor[hidden], #variant-row[hidden], #upscale-row[hidden], #upscale-note[hidden], #provider-row[hidden], #status-details[hidden], #main-view[hidden], #settings-view[hidden] { display: none; }
     #submit { flex: 1 1 auto; min-width: 0; }
     #preview-send { margin-left: 6px; }
     #job-state { display: flex; flex-direction: column; padding: 7px 9px; border: 1px solid #41434a; border-radius: 7px; background: #292a2f; }
@@ -140,7 +140,7 @@
     [data-layout="column"] #settings-accounts { margin: 0 0 4px 8px; }
     .settings-page[hidden], .settings-item[hidden], #settings-body #settings-accounts[hidden] { display: none; }
     /* In Settings only the status line stays below: what was typed and the tasks keep running unseen. */
-    .settings-open #prompt-grip, .settings-open #selection-actions, .settings-open #prompt-head, .settings-open #provider-row, .settings-open #variant-row, .settings-open #options-row, .settings-open #actions,
+    .settings-open #prompt-grip, .settings-open #selection-actions, .settings-open #prompt-head, .settings-open #provider-row, .settings-open #variant-row, .settings-open #upscale-row, .settings-open #upscale-note, .settings-open #options-row, .settings-open #actions,
     .settings-open #prompt, .settings-open #prompt-hint, .settings-open #rewrite-result, .settings-open #profile-suggestions,
     .settings-open #recent-prompts, .settings-open #level-picker, .settings-open #send-preview, .settings-open #tasks { display: none; }
     .settings-title { font-size: 14px; font-weight: 700; }
@@ -185,7 +185,7 @@
     #recent-prompts { max-height: 108px; margin: 3px 0 2px; border: 1px solid #41434a; border-radius: 6px; overflow-y: auto; overflow-x: hidden; }
     #recent-prompts[hidden] { display: none; }
     .btn.recent-row { display: block; width: 100%; padding: 4px 7px; border-radius: 0; font-size: 11px; text-align: left; }
-    #variant-row, #provider-row { margin: 2px 0 6px; }
+    #variant-row, #upscale-row, #provider-row { margin: 2px 0 6px; }
     #variant-label { flex-shrink: 0; white-space: nowrap; }
     #variant-buttons { flex-shrink: 0; flex-wrap: nowrap; }
     #variant-buttons[hidden], #level-picker[hidden], #level-arrow[hidden], #level-name:empty { display: none; }
@@ -198,7 +198,7 @@
     #level-arrow { flex-shrink: 0; margin-left: 3px; font-size: 10px; }
     #level-picker { margin: 0 0 6px; }
     #level-buttons .seg { padding: 3px 8px; margin-bottom: 3px; }
-    #variant-row .field-label, #provider-row .field-label { margin: 0 8px 0 0; }
+    #variant-row .field-label, #upscale-row .field-label, #provider-row .field-label { margin: 0 8px 0 0; }
     #job-phase { display: block; margin-top: 3px; font-size: 11px; color: #c3c6d0; }
     #job-phase:empty { display: none; }
     #status-row { align-items: flex-start; }
@@ -568,6 +568,7 @@
     <div id="selection-actions" class="chip-row" role="group" aria-label="Tác vụ nhanh">
       <div id="fill-action" class="btn chip" role="button" tabindex="0" aria-pressed="false" title="Generative fill · điền hoặc mở rộng cảnh">✦ Fill</div>
       <div id="swap-action" class="btn chip" role="button" tabindex="0" aria-pressed="false" title="Đổi nhân vật trong vùng chọn theo ảnh profile. Gõ @ để chọn nhân vật">⇄ Nhân vật</div>
+      <div id="upscale-action" class="btn chip" role="button" tabindex="0" aria-pressed="false" title="Upscale · vẽ lại vùng chọn thành nhiều ô cùng lúc rồi ghép lại cho nét hơn">⤢ Upscale</div>
     </div>
     <div id="prompt-head" class="row">
       <label id="prompt-label" for="prompt">Mô tả chỉnh sửa</label>
@@ -588,6 +589,11 @@
       <span class="field-label" id="provider-label">Model</span>
       <div id="provider-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="provider-label"></div>
     </div>
+    <div id="upscale-row" class="row" hidden>
+      <span class="field-label" id="upscale-label">Số ô</span>
+      <div id="upscale-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="upscale-label" aria-describedby="upscale-note"></div>
+    </div>
+    <p id="upscale-note" class="hint wrap" role="status" hidden></p>
     <div id="variant-row" class="row">
       <span class="field-label" id="variant-label">Biến thể</span>
       <div id="variant-buttons" class="seg-group compact" role="radiogroup" aria-labelledby="variant-label"></div>

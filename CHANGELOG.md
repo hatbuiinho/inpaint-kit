@@ -1,5 +1,10 @@
 # Thay đổi
 
+## 0.13.0
+- Thêm **⤢ Upscale** cho Codex, ChatGPT và Flow: vẽ lại vùng lớn thành các ô chồng mép cùng lúc rồi ghép thành một layer nét hơn. Chọn **Tiết kiệm** (tối đa 4 ô) hoặc **Nét nhất** (tối đa 9 ô), số lượt ảnh hiện trước khi chạy. Ô lỗi chạy lại riêng được.
+- Upscale so từng phần của mỗi ô với ảnh gốc: chỗ nhỏ model vẽ lệch thì giữ ảnh gốc, lệch nhiều thì báo ô đó để chạy lại. Vùng tối đa khoảng 50 triệu điểm ảnh, ví dụ 8600×5800 px.
+- Codex, ChatGPT và Flow chạy tối đa 4 ảnh cùng lúc mỗi bên (trước là 3, 2 và 1; InDesign với Flow trước là 3). Cần cập nhật và khởi động lại Connector.
+
 ## 0.12.6
 - Phát hành TTPQ Dàn trang cho InDesign dưới dạng CCX riêng. Tab **Cập nhật** kiểm tra và cài phiên bản mới qua Connector; nếu Adobe chưa cài được, có thể mở bộ cài thủ công.
 - TTPQ Dàn trang tách lựa chọn suy nghĩ (Codex hoặc Claude) và tạo ảnh (Codex hoặc Flow). Có thể cài, đăng nhập và chọn model, effort của Claude ngay trong panel.

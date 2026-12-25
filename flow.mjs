@@ -33,7 +33,7 @@ const onFlow = page => page.url().startsWith(site);
 // The Connector works in tabs of its own, so a project the user has open is left alone. They are known by
 // their window name, which also finds them again after the Connector restarts. Runs side by side each have
 // a place: a tab and a Flow project that no other run touches, so pictures can not be mixed up.
-export const flowPlaces = 3;
+export const flowPlaces = 4;
 const taken = new Set();
 const placeOf = new WeakMap(); // tab -> its place, 0 for the first
 const warm = new Map(); // place -> { page, key, timer }: opened and set up beforehand, see flowWarm()

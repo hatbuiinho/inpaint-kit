@@ -3,10 +3,11 @@ const { localFileSystem, formats } = require('uxp').storage;
 const { shell } = require('uxp');
 const savedSettings = require('./settings-file.js');
 const stylePresets = require('./presets.js');
-const { morphMask, chamferDistances, NONZERO } = require('./edge-blend.js');
+const { morphMask, softenEdges, chamferDistances, NONZERO } = require('./edge-blend.js');
 const colorMatch = require('./color-match.js');
 const psTools = require('./ps-tools.js');
 const cropFrame = require('./crop-frame.js');
+const upscale = require('./upscale.js');
 const fixRequest = require('./fix-request.js');
 const byId = id => document.getElementById(id);
 const profile = 'sRGB IEC61966-2.1';
@@ -53,8 +54,9 @@ const softEnlargement = 1.5; // above this an edit stays visibly softer than the
 const paddingRim = 6; // model pixels between the picture and its padding bars
 
 function errorMessage(error) {
-  if (typeof error?.message === 'string' && error.message.trim()) return error.message;
-  if (typeof error === 'string' && error.trim()) return error;
+  // Photoshop puts "Error: " before what was thrown in its modal state.
+  if (typeof error?.message === 'string' && error.message.trim()) return error.message.replace(/^(?:Error: )+/, '');
+  if (typeof error === 'string' && error.trim()) return error.replace(/^(?:Error: )+/, '');
   return 'Photoshop hoặc Connector không trả chi tiết lỗi. Xem Console trong UXP Developer Tool.';
 }
 
@@ -332,6 +334,7 @@ function refreshSelectionSize() {
     label = 'Chưa đọc được vùng chọn';
   }
   showContext(used, needless);
+  if (upscaling()) renderUpscale();
   const size = byId('selection-size');
   const message = (compact ? '' : 'Vùng chọn: ') + label;
   if (size.textContent !== message) size.textContent = message;
@@ -759,6 +762,25 @@ function selectedLayerIds(doc) {
   return new Set(Array.from(doc.activeLayers, layer => layer.id));
 }
 
+// A new layer on top with its own mask; the user's chosen layers stay chosen. target is the active document.
+async function addMaskedLayer(context, target, { history: historyName, name, imageData, mask, bounds }) {
+  const history = await context.hostControl.suspendHistory({ documentID: target.id, name: historyName });
+  let commit = false;
+  const chosen = selectedLayerIds(target);
+  try {
+    const top = target.layers[0];
+    const layer = await target.createLayer({ name });
+    if (top && target.layers[0].id !== layer.id) layer.move(top, constants.ElementPlacement.PLACEBEFORE);
+    await imaging.putPixels({ documentID: target.id, layerID: layer.id, imageData, targetBounds: bounds });
+    await imaging.putLayerMask({ documentID: target.id, layerID: layer.id, imageData: mask, targetBounds: bounds });
+    selectLayers(target, chosen);
+    commit = true;
+    return layer.id;
+  } finally {
+    await context.hostControl.resumeHistory(history, commit);
+  }
+}
+
 async function importImage(bytes, selection, generation) {
   const folder = await localFileSystem.getTemporaryFolder();
   // Nano Banana returns JPEG; Photoshop picks the reader from the extension.
@@ -835,27 +857,10 @@ async function importImage(bytes, selection, generation) {
             colorSpace: 'Grayscale', colorProfile: 'Gray Gamma 2.2',
           });
           app.activeDocument = target;
-          const history = await context.hostControl.suspendHistory({ documentID: target.id, name: 'InpaintKit: Sửa vùng chọn' });
-          let commit = false;
-          const chosen = selectedLayerIds(target);
-          try {
-            const top = target.layers[0];
-            const layer = await target.createLayer({ name: generation?.layerName ?? 'InpaintKit · Vùng chỉnh sửa' });
-            layerId = layer.id;
-            if (top && target.layers[0].id !== layer.id) {
-              layer.move(top, constants.ElementPlacement.PLACEBEFORE);
-            }
-            await imaging.putPixels({
-              documentID: target.id, layerID: layer.id, imageData: protectedPixels, targetBounds: selection.crop,
-            });
-            await imaging.putLayerMask({
-              documentID: target.id, layerID: layer.id, imageData: mask, targetBounds: selection.crop,
-            });
-            selectLayers(target, chosen);
-            commit = true;
-          } finally {
-            await context.hostControl.resumeHistory(history, commit);
-          }
+          layerId = await addMaskedLayer(context, target, {
+            history: 'InpaintKit: Sửa vùng chọn', name: generation?.layerName ?? 'InpaintKit · Vùng chỉnh sửa',
+            imageData: protectedPixels, mask, bounds: selection.crop,
+          });
           lap('write');
         } finally {
           pixels.imageData.dispose();
@@ -882,7 +887,7 @@ async function run(action) {
     'aspect-ratio', 'output-target', 'selection-guide', 'smart-edge', 'edge-blend', 'color-match', 'align-result', 'sharpness-match', 'grain-match',
     'cast-shadow', 'context-amount', 'mask-amount', 'recolor', 'restore-selection', 'copy-image', 'history-clear', 'preset',
     'tools', 'tool-copy', 'tool-restore', 'tool-rgb', 'agent-confirm', 'cmyk-check', 'cmyk-select', 'cmyk-convert',
-    'cmyk-profile', 'cmyk-intent', 'swap-action', 'fill-action', 'recent-toggle', 'provider-toggle', 'variant-toggle'].map(byId)
+    'cmyk-profile', 'cmyk-intent', 'swap-action', 'fill-action', 'upscale-action', 'recent-toggle', 'provider-toggle', 'variant-toggle'].map(byId)
     .concat(variantButtons, providerButtons);
   for (const button of buttons) button.disabled = true;
   syncModelControls();
@@ -915,6 +920,7 @@ async function run(action) {
 // Offer the one step that fixes an error, next to the message.
 function errorAction(error) {
   const text = errorMessage(error);
+  if (error?.action) return { text, action: error.action };
   if (error?.needsLogin) {
     if (account) account.auth = null;
     updateHeader();
@@ -1086,12 +1092,22 @@ function closeSendPreview() {
   byId('send-preview-images').textContent = '';
 }
 
+function listSendImages(images) {
+  const list = byId('send-preview-images');
+  images.forEach(({ src, label }, index) => {
+    const caption = (index + 1) + ' · ' + label;
+    list.appendChild(el('div', { class: 'send-image' },
+      src ? el('img', { src, alt: caption }) : null, el('span', { class: 'card-sub' }, caption)));
+  });
+}
+
 async function showSendPreview() {
   closeSendPreview();
   const instruction = (byId('prompt').value ?? '').trim();
   const fill = activeSelectionAction === 'fill';
   const swap = activeSelectionAction === 'swap';
   attachMentions(instruction, swap);
+  if (activeSelectionAction === 'upscale') return showUpscalePreview();
   const { selection, payload } = await buildEditRequest({
     instruction, fill, swap,
     context: Number(byId('context-amount').value) / 100, maskAmount: Number(byId('mask-amount').value),
@@ -1102,12 +1118,7 @@ async function showSendPreview() {
     images.push({ src: 'data:image/jpeg;base64,' + payload.selectionGuide, label: 'Bản đồ vùng sửa (trắng = được sửa)' });
   }
   references.forEach((ref, index) => images.push({ src: ref.preview, label: 'Tham chiếu ' + (index + 1) + ': ' + ref.name }));
-  const list = byId('send-preview-images');
-  images.forEach(({ src, label }, index) => {
-    const caption = (index + 1) + ' · ' + label;
-    list.appendChild(el('div', { class: 'send-image' },
-      src ? el('img', { src, alt: caption }) : null, el('span', { class: 'card-sub' }, caption)));
-  });
+  listSendImages(images);
   const { crop } = selection;
   byId('send-preview-info').textContent = images.length + ' ảnh · vùng cắt ' + (crop.right - crop.left) + '×' + (crop.bottom - crop.top) +
     ' px, từ điểm (' + crop.left + ', ' + crop.top + ') · gửi ở ' + selection.sent.outerWidth + '×' + selection.sent.outerHeight +
@@ -1155,6 +1166,7 @@ function forgetRequest(task) {
   task.request = undefined;
   task.promptFor = undefined;
   task.selection = undefined;
+  for (const unit of task.units) unit.payload = undefined;
 }
 
 async function keepOriginal(selection) {
@@ -1166,12 +1178,18 @@ async function keepOriginal(selection) {
   selection.original = await core.executeAsModal(() => readOriginalCrop(selection), { commandName: 'InpaintKit: Đọc ảnh gốc' });
 }
 
+function overlapsActive({ id, bounds: a }) {
+  return tasks.some(other => taskActive(other) && other.selection?.id === id &&
+    a.left < other.selection.bounds.right && other.selection.bounds.left < a.right && a.top < other.selection.bounds.bottom && other.selection.bounds.top < a.bottom);
+}
+
 // Reads the document and the panel, then hands the work to the task list.
 async function createImage(edit) {
   const instruction = (byId('prompt').value ?? '').trim();
   const selectionAction = edit ? activeSelectionAction : '';
   const fill = selectionAction === 'fill';
   const swap = selectionAction === 'swap';
+  if (selectionAction === 'upscale') return createUpscale(instruction);
   if (!fill && !swap && !instruction) throw new Error(edit ? 'Nhập mô tả chỉnh sửa.' : 'Nhập mô tả ảnh.');
   if (tasks.filter(taskActive).length >= taskLimit) {
     throw new Error('Danh sách đã có ' + taskLimit + ' tác vụ chưa xong. Chờ bớt hoặc hủy một tác vụ.');
@@ -1213,8 +1231,7 @@ async function createImage(edit) {
       crop: { width: crop.right - crop.left, height: crop.bottom - crop.top } })) {
       warning += ' ⚠ Vùng chọn phủ chỗ Flow đóng dấu ngôi sao (góc dưới phải ảnh gửi), dấu có thể dính vào kết quả.';
     }
-    const overlaps = ({ bounds: a }, { bounds: b }) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-    if (tasks.some(other => taskActive(other) && other.selection?.id === task.selection.id && overlaps(other.selection, task.selection))) {
+    if (overlapsActive(task.selection)) {
       warning += ' ⚠ Vùng này chồng lên một tác vụ chưa xong, ảnh mới sẽ không thấy kết quả đó.';
     }
   } else {
@@ -1252,6 +1269,482 @@ async function createImage(edit) {
   task.payload = { ...task.request, ...providerSettings() };
   addTask(task, edit ? variantChoice : 1);
   return 'Đã thêm tác vụ.' + warning;
+}
+
+// ---- Upscale: the area is drawn as overlapping tiles, all at once, and joined into one layer ----
+const upscaleProviders = ['codex', 'chatgpt', 'flow'];
+const overviewSide = 768;
+const readAtOnce = 4096 * 4096; // pixels
+// The original stays in memory until the tiles are back, 3 to 4 bytes a pixel, and joining needs as much again.
+const upscaleAreaLimit = 50_000_000;
+
+// Pixels of `area` as RGB, empty canvas in gray. alpha only when some of it is empty. A large area is read in
+// bands, none larger than what a single edit reads at once.
+async function readArea(doc, area) {
+  const across = area.right - area.left;
+  const count = across * (area.bottom - area.top);
+  const rgb = new Uint8Array(count * 3).fill(128);
+  const alpha = new Uint8Array(count);
+  const band = Math.max(1, Math.floor(readAtOnce / across));
+  let filled = 0;
+  for (let top = area.top; top < area.bottom; top += band) {
+    const { imageData, sourceBounds } = await imaging.getPixels({
+      documentID: doc.id, sourceBounds: { ...area, top, bottom: Math.min(area.bottom, top + band) },
+      colorSpace: 'RGB', colorProfile: profile, componentSize: 8, applyAlpha: false,
+    });
+    try {
+      const { width, height, components } = imageData;
+      if ((components !== 3 && components !== 4) || width !== sourceBounds.right - sourceBounds.left || height !== sourceBounds.bottom - sourceBounds.top) {
+        throw new Error('Không đọc được dữ liệu RGB của ảnh.');
+      }
+      const source = await imageData.getData({ chunky: true });
+      for (let y = 0, from = 0; y < height; y++) {
+        let to = (sourceBounds.top - area.top + y) * across + sourceBounds.left - area.left;
+        for (let x = 0; x < width; x++, from += components, to++) {
+          const opacity = components === 4 ? source[from + 3] : 255;
+          alpha[to] = opacity;
+          if (opacity === 255) filled++;
+          for (let c = 0; c < 3; c++) rgb[to * 3 + c] = Math.round((source[from + c] * opacity + 128 * (255 - opacity)) / 255);
+        }
+      }
+    } finally {
+      imageData.dispose();
+    }
+  }
+  return { rgb, alpha: filled < count ? alpha : undefined };
+}
+
+async function encodeOverview(rgb, width, height) {
+  const scale = Math.min(1, overviewSide / Math.max(width, height));
+  const size = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+  const imageData = await createImageData(shrinkPixels(rgb, width, height, 3, size.width, size.height), {
+    ...size, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
+  });
+  try {
+    return new Uint8Array(await imaging.encodeImageData({ imageData, base64: false }));
+  } finally {
+    imageData.dispose();
+  }
+}
+
+// What an upscale of the selection would cost, without reading any pixels; null when there is none to make.
+// The number of pictures shown to the user is also the most that a run may take.
+function quoteUpscale(choice) {
+  const provider = currentProvider();
+  if (!app.documents.length || !upscaleProviders.includes(provider)) return null;
+  const doc = app.activeDocument;
+  const selected = doc.selection.bounds;
+  if (selected && selectionWarning(doc, selected)) return null;
+  const grow = Math.max(0, Number(byId('mask-amount').value)) + 1;
+  const plan = upscale.planTiles({
+    doc: { width: doc.width, height: doc.height }, rule: ruleFor(provider), answerSide: modelSides(provider).answer, starred: provider === 'flow',
+    area: selected ? {
+      left: Math.max(0, selected.left - grow), top: Math.max(0, selected.top - grow),
+      right: Math.min(doc.width, selected.right + grow), bottom: Math.min(doc.height, selected.bottom + grow),
+    } : { left: 0, top: 0, right: doc.width, bottom: doc.height },
+    most: upscale.tileLimits[choice],
+  });
+  const { width, height } = selectionSize(plan.covers);
+  return { ...plan, count: plan.tiles.length, small: plan.single <= upscale.worthwhile, large: width * height > upscaleAreaLimit };
+}
+
+// The selection, or the whole canvas when nothing is selected, cut into tiles as they are sent.
+// An error keeps only its text on the way out of Photoshop's modal state, so the step that helps goes around it.
+async function captureUpscale(provider, maskAmount, keepSelection, most) {
+  let help;
+  return core.executeAsModal(async () => {
+    if (!app.documents.length) throw new Error('Mở ảnh cần upscale trong Photoshop.');
+    const doc = app.activeDocument;
+    if (!psTools.isRgb8(doc)) throw new Error('Upscale cần tài liệu RGB 8 bit.');
+    const selected = doc.selection.bounds;
+    let bounds = { left: 0, top: 0, right: doc.width, bottom: doc.height };
+    let mask;
+    if (selected) {
+      const warning = selectionWarning(doc, selected);
+      if (warning) throw new Error(warning);
+      mask = await readSelectionMask(doc);
+      const soft = maskExtent(mask) ?? selected;
+      // One empty pixel around the selection: shrinking and softening measure from there.
+      const grow = Math.max(0, maskAmount) + 1;
+      bounds = {
+        left: Math.max(0, Math.min(selected.left, soft.left) - grow), top: Math.max(0, Math.min(selected.top, soft.top) - grow),
+        right: Math.min(doc.width, Math.max(selected.right, soft.right) + grow), bottom: Math.min(doc.height, Math.max(selected.bottom, soft.bottom) + grow),
+      };
+    }
+    const { width, height } = selectionSize(bounds);
+    const { answer } = modelSides(provider);
+    const plan = upscale.planTiles({
+      doc: { width: doc.width, height: doc.height }, area: bounds, rule: ruleFor(provider), answerSide: answer, starred: provider === 'flow', most,
+    });
+    if (plan.single <= upscale.worthwhile) {
+      const factor = Math.max(2, Math.min(4, Math.ceil(1.5 / plan.single)));
+      help = { label: 'Tạo bản sao ×' + factor, onClick: () => run(() => enlargedCopy(doc.id, selected ? { left: selected.left, top: selected.top, right: selected.right, bottom: selected.bottom } : null, factor)) };
+      throw new Error('Vùng ' + width + '×' + height + ' px đã vừa một ảnh của ' + providerName(provider) +
+        ', chia ô không nét hơn. Tạo bản sao phóng to ×' + factor + ' (gộp layer, giữ nguyên file gốc) rồi chạy Upscale trên đó, hoặc chọn vùng lớn hơn.');
+    }
+    const area = plan.covers;
+    const across = area.right - area.left;
+    const down = area.bottom - area.top;
+    if (across * down > upscaleAreaLimit) {
+      throw new Error('Vùng upscale quá lớn (' + width + '×' + height + ' px; tối đa khoảng 50 triệu điểm ảnh, ví dụ 8600×5800). Chia thành vài vùng chọn nhỏ hơn.');
+    }
+    let coverage = new Uint8Array(width * height).fill(255);
+    if (mask) {
+      coverage = maskForCrop({ crop: bounds, ...mask });
+      morphMask(coverage, width, height, maskAmount);
+      if (!coverage.some(Boolean)) throw new Error('Vùng chọn trống sau khi thu nhỏ mask.');
+    }
+    const { rgb, alpha } = await readArea(doc, area);
+    const { width: frameWidth, height: frameHeight } = plan.frame;
+    const tiles = [];
+    for (const crop of plan.tiles) {
+      const size = { width: crop.right - crop.left, height: crop.bottom - crop.top };
+      const out = cropFrame.sentSize({ frame: plan.frame, crop: size }, answer);
+      const sent = await encodeFrame({
+        rgb: shrinkPixels(upscale.cut(rgb, 3, area, crop), size.width, size.height, 3, out.width, out.height), width: out.width, height: out.height,
+      }, out.outerWidth, out.outerHeight);
+      tiles.push({ crop, sent });
+    }
+    const overview = await encodeOverview(rgb, across, down);
+    if (keepSelection && selected) await saveSelectionChannel(doc);
+    return {
+      id: doc.id, width: doc.width, height: doc.height, bounds, crop: bounds, area, coverage, transparency: alpha,
+      original: { data: rgb, components: 3 }, plan, tiles, overview, frame: { width: frameWidth, height: frameHeight }, name: doc.name,
+      soften: mask && byId('edge-blend').checked ? Math.min(24, Math.floor(Math.min(width, height) * 0.035)) : 0,
+    };
+  }, { commandName: 'InpaintKit: Đọc vùng upscale' }).catch(error => {
+    throw help ? Object.assign(new Error(errorMessage(error)), { action: help }) : error;
+  });
+}
+
+
+const copyAreaLimit = 100_000_000; // pixels; a larger copy takes gigabytes, so only the part around the selection is copied
+
+async function enlargedCopy(documentId, bounds, factor) {
+  let cropped = false;
+  await core.executeAsModal(async () => {
+    const doc = Array.from(app.documents).find(item => item.id === documentId);
+    if (!doc) throw new Error('Tài liệu gốc đã đóng.');
+    app.activeDocument = doc;
+    const copy = await doc.duplicate(doc.name.replace(/\.[^.]+$/, '') + ' ×' + factor, true);
+    app.activeDocument = copy;
+    if (bounds && copy.width * copy.height * factor * factor > copyAreaLimit) {
+      const rim = Math.ceil(Math.max(bounds.right - bounds.left, bounds.bottom - bounds.top) * 0.2);
+      const part = {
+        left: Math.max(0, bounds.left - rim), top: Math.max(0, bounds.top - rim),
+        right: Math.min(copy.width, bounds.right + rim), bottom: Math.min(copy.height, bounds.bottom + rim),
+      };
+      await copy.crop(part);
+      bounds = { left: bounds.left - part.left, top: bounds.top - part.top, right: bounds.right - part.left, bottom: bounds.bottom - part.top };
+      cropped = true;
+    }
+    await copy.resizeImage(copy.width * factor, copy.height * factor);
+    // A selection comes back as its box; its exact outline stays in the original document.
+    if (bounds) {
+      await copy.selection.selectRectangle({
+        left: bounds.left * factor, top: bounds.top * factor, right: bounds.right * factor, bottom: bounds.bottom * factor,
+      }, constants.SelectionType.REPLACE, 0);
+    }
+  }, { commandName: 'InpaintKit: Tạo bản sao phóng to' });
+  return '✓ Đã tạo bản sao ×' + factor + (cropped ? ' của phần quanh vùng chọn (cả ảnh thì quá lớn)' : '') + (bounds ? ' và chọn khung chữ nhật quanh vùng cũ' : '') + '. Bấm Upscale để vẽ thêm chi tiết.';
+}
+
+function upscalePrompt(selection, tile, provider, note, overview, refs) {
+  const { frame, plan } = selection;
+  let text = framePrompt({ frame, sent: tile.sent }, provider);
+  if (tile.sent.padded) text += 'Any flat solid-color padding bars are alignment guides: keep them in place and do not edit them. ';
+  text += 'This is a faithful detail enhancement, not a redesign. Attachment 1 is one of ' + plan.tiles.length +
+    ' overlapping tiles of a larger picture and will be joined with its neighbours, so every contour, face, hand, letter and object must stay exactly ' +
+    'where it is, with the same shape, size, expression and identity. Redraw attachment 1 at full output resolution: crisp edges, and fine texture ' +
+    'that suits each material and the original medium (photo, painting or line art). Remove blur and compression artifacts. ' +
+    'Do not add, remove, move or replace anything. Do not change colors, contrast, lighting or depth of field; areas that are out of focus on purpose stay so. ' +
+    'Objects cut by the border stay cut at the same place. ';
+  if (overview) {
+    text += 'Reference 1 is a small overview of the larger picture, only for understanding what attachment 1 shows. Never return the overview or its framing. ';
+  }
+  if (note) text += 'Extra wish for the texture and detail, within these limits: ' + note;
+  // The overview comes before the user's own references.
+  return text + characterBindings(overview ? [{}, ...refs] : refs);
+}
+
+// Everything that is sent for each tile; the preview shows the result of this same function.
+async function buildUpscale(note, keepSelection) {
+  const provider = currentProvider();
+  if (!upscaleProviders.includes(provider)) throw new Error('Upscale chạy với Codex, ChatGPT hoặc Flow. Đổi model rồi chạy lại.');
+  const refs = [...references];
+  const attachments = await snapshotReferences();
+  let selection;
+  try {
+    const quote = quoteUpscale(upscaleChoice);
+    selection = await captureUpscale(provider, Number(byId('mask-amount').value), keepSelection, quote?.count ?? upscale.tileLimits[upscaleChoice]);
+  } catch (error) {
+    if (error?.action) throw error;
+    throw new Error('Không đọc được vùng upscale: ' + errorMessage(error), { cause: error });
+  }
+  const { overview, frame, tiles } = selection;
+  selection.overview = undefined;
+  const withOverview = attachments.length < maxReferences;
+  const files = [...(withOverview ? [{ name: 'ref-1.jpg', bytes: overview }] : []), ...attachments]
+    .map(({ name, bytes }, index) => ({ name: 'ref-' + (index + 1) + name.slice(name.lastIndexOf('.')), bytes })); // the Connector wants them numbered
+  const roles = [...(withOverview ? [''] : []), ...refs.map(ref => ref.role ?? '')];
+  const payloads = tiles.map(tile => ({
+    type: 'image', ...framePayload({ sent: tile.sent, frame }, provider),
+    prompt: upscalePrompt(selection, tile, provider, note, withOverview, refs),
+    ...(files.length ? { references: files.map(file => file.name), files: Object.fromEntries(files.map(file => [file.name, file.bytes])) } : {}),
+    ...(roles.some(Boolean) ? { referenceRoles: roles } : {}),
+    ...providerSettings(provider),
+  }));
+  return { provider, selection, payloads, refs };
+}
+
+function describeUpscale({ plan, bounds }) {
+  const { width, height } = selectionSize(bounds);
+  return 'vùng ' + width + '×' + height + ' px · ' + plan.columns + '×' + plan.rows + ' ô · phóng ' + times(plan.single) + ' → ' + times(plan.enlarged);
+}
+
+async function showUpscalePreview() {
+  const { selection, refs } = await buildUpscale((byId('prompt').value ?? '').trim(), false);
+  listSendImages([
+    ...selection.tiles.map(({ sent }, index) => ({ src: 'data:image/jpeg;base64,' + sent.source, label: 'Ô ' + (index + 1) })),
+    ...refs.map((ref, index) => ({ src: ref.preview, label: 'Tham chiếu ' + (index + 1) + ': ' + ref.name })),
+  ]);
+  const { sent } = selection.tiles[0];
+  byId('send-preview-info').textContent = 'Upscale · ' + describeUpscale(selection) + ' · mỗi ô gửi ở ' + sent.outerWidth + '×' + sent.outerHeight +
+    ' px kèm ảnh thu nhỏ toàn vùng và ảnh tham chiếu · tốn ' + selection.tiles.length + ' lượt ảnh.';
+  byId('send-preview').hidden = false;
+  return '';
+}
+
+async function createUpscale(note) {
+  if (tasks.filter(taskActive).length >= taskLimit) {
+    throw new Error('Danh sách đã có ' + taskLimit + ' tác vụ chưa xong. Chờ bớt hoặc hủy một tác vụ.');
+  }
+  if (!bridge) throw connectorMissing('Chưa tìm thấy thư mục Connector.');
+  const session = await findSession();
+  if (session.name !== connectedSession) await checkConnection(session);
+  byId('prompt').blur?.();
+  await ensureRgbDocument('Upscale');
+  showStatus('Đang đọc vùng upscale…');
+  await new Promise(resolve => setTimeout(resolve, 32));
+  const start = Date.now();
+  const { provider, selection, payloads } = await buildUpscale(note, true);
+  const task = {
+    edit: true, upscale: true, title: selectionActionLabels.upscale, instruction: note, provider, providerLabel: providerName(provider),
+    selection, documentName: selection.name, preview: 'data:image/jpeg;base64,' + payloads[0].source,
+    note: 'Upscale ' + upscaleChoices[upscaleChoice] + ' · ' + describeUpscale(selection), timing: { capture: Date.now() - start, model: 0, import: 0 },
+  };
+  for (const tile of selection.tiles) tile.sent = { ...tile.sent, source: undefined }; // the requests hold the pictures now
+  makeRoom(selection.original.data.length + selection.coverage.length);
+  if (heldBytes() + selection.original.data.length > originalsLimit) throw new Error('Các tác vụ đang chờ giữ quá nhiều ảnh lớn. Chờ bớt rồi chạy lại.');
+  const overlapping = overlapsActive(task.selection);
+  addTask(task, payloads.length, payloads);
+  return 'Đã thêm Upscale ' + payloads.length + ' ô (' + payloads.length + ' lượt ảnh).' +
+    (overlapping ? ' ⚠ Vùng này chồng lên một tác vụ chưa xong; Upscale sẽ không thấy kết quả đó và có thể che mất nó.' : '') +
+    (selection.plan.enlarged >= softEnlargement ? ' ⚠ Vùng rất lớn nên mỗi ô vẫn phải phóng ' + times(selection.plan.enlarged) + '; chọn ' +
+      (upscaleChoice === 'saving' ? 'Nét nhất hoặc ' : '') + 'vùng nhỏ hơn sẽ nét hơn.' : '');
+}
+
+// Once every tile is here they are joined in one go. A tile that does not fit is asked for again alone.
+function joinWhenReady(task) {
+  if (!task.units.every(unit => unit.state === 'ready')) return;
+  for (const unit of task.units) Object.assign(unit, { state: 'importing', stage: 'Chờ đến lượt ghép ô…' });
+  const stage = text => { for (const unit of task.units) unit.stage = text; };
+  whenPhotoshopFree(async () => {
+    const start = Date.now();
+    stage('Đang ghép ' + task.units.length + ' ô…');
+    renderTasks();
+    const result = await importTiles(task, () => stage('Photoshop đang bận, sẽ tự thử lại…'));
+    task.units.forEach((unit, index) => Object.assign(unit, {
+      state: 'done', bytes: undefined, payload: undefined, placedAt: Date.now(), importMs: Date.now() - start,
+      result: index ? { message: 'đã ghép' } : result,
+    }));
+  }).catch(error => {
+    console.error('[TTPQ AI Studio]', error);
+    task.units.forEach((unit, index) => {
+      if (!error.tiles) Object.assign(unit, { state: 'failed', error });
+      else if (error.tiles.includes(index)) Object.assign(unit, { state: 'failed', error, bytes: undefined });
+      else unit.state = 'ready';
+    });
+  }).then(() => settleTask(task)).then(renderTasks);
+}
+
+const isBetween = (value, from, to) => value >= from && value < to;
+
+// The answer in document `result`, resized to `box` and put into the tile. What it does not reach is flagged
+// and filled from the original. box and crop are in document pixels.
+async function tilePixels(result, box, crop, before) {
+  const { width: boxWidth, height: boxHeight } = selectionSize(box);
+  if (result.width !== boxWidth || result.height !== boxHeight) await result.resizeImage(boxWidth, boxHeight);
+  const { width, height } = selectionSize(crop);
+  const part = {
+    left: Math.max(crop.left, box.left), top: Math.max(crop.top, box.top), right: Math.min(crop.right, box.right), bottom: Math.min(crop.bottom, box.bottom),
+  };
+  const size = selectionSize(part);
+  if (size.width < 1 || size.height < 1) return null;
+  const { imageData } = await imaging.getPixels({
+    documentID: result.id,
+    sourceBounds: { left: part.left - box.left, top: part.top - box.top, right: part.right - box.left, bottom: part.bottom - box.top },
+    colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
+  });
+  try {
+    const { components } = imageData;
+    if (imageData.width !== size.width || imageData.height !== size.height || (components !== 3 && components !== 4)) return null;
+    const source = await imageData.getData({ chunky: true });
+    const rgb = before.slice();
+    const flags = new Uint8Array(width * height).fill(upscale.missing);
+    for (let y = 0, from = 0; y < size.height; y++) {
+      let to = (part.top - crop.top + y) * width + part.left - crop.left;
+      for (let x = 0; x < size.width; x++, from += components, to++) {
+        flags[to] = upscale.good;
+        rgb[to * 3] = source[from]; rgb[to * 3 + 1] = source[from + 1]; rgb[to * 3 + 2] = source[from + 2];
+      }
+    }
+    return { rgb, flags };
+  } finally {
+    imageData.dispose();
+  }
+}
+
+// Where an answer lies that does not have the frame it was asked for, in document pixels; null when it is lost.
+async function fitTile(result, box, { area, original }) {
+  const { imageData } = await imaging.getPixels({
+    documentID: result.id, sourceBounds: { left: 0, top: 0, right: result.width, bottom: result.height },
+    colorSpace: 'RGB', colorProfile: profile, componentSize: 8,
+  });
+  try {
+    const { width, height, components } = imageData;
+    const found = upscale.fitAnswer({ data: await imageData.getData({ chunky: true }), components, width, height },
+      { ...original, width: area.right - area.left, height: area.bottom - area.top },
+      { left: box.left - area.left, top: box.top - area.top, right: box.right - area.left, bottom: box.bottom - area.top });
+    return found && {
+      left: found.left + area.left, top: found.top + area.top, right: found.right + area.left, bottom: found.bottom + area.top,
+    };
+  } finally {
+    imageData.dispose();
+  }
+}
+
+// One tile as it came back: at document size, lined up with the original and in its tones; null when it
+// shows something else.
+async function readTile(folder, unit, tile, selection, provider) {
+  const { frame, area, original } = selection;
+  const { crop, sent } = tile;
+  const { width, height } = selectionSize(crop);
+  const head = new Uint8Array(unit.bytes, 0, 2);
+  const file = await folder.createFile('inpaintkit-tile-' + Date.now() + '-' + Math.random().toString(36).slice(2) + (head[0] === 0xff && head[1] === 0xd8 ? '.jpg' : '.png'));
+  let result;
+  try {
+    await file.write(unit.bytes, { format: formats.binary });
+    result = await app.open(file);
+    const before = upscale.cut(original.data, 3, area, crop);
+    const left = crop.left - Math.min(frame.width - width, Math.round(sent.left * frame.width / sent.outerWidth));
+    const top = crop.top - Math.min(frame.height - height, Math.round(sent.top * frame.height / sent.outerHeight));
+    const asked = { left, top, right: left + frame.width, bottom: top + frame.height };
+    // Models often keep the scene but not the shape, so that is measured before a paid picture is refused.
+    const shaped = cropFrame.sameShape(result, frame);
+    let picture = null;
+    for (const fitted of shaped ? [false, true] : [true]) {
+      // Plain sky cannot be measured, and a small stretch does not show in it either.
+      const box = !fitted ? asked : await fitTile(result, asked, selection) ??
+        (upscale.likeness(before, before, width, height) === null ? asked : null);
+      const pixels = box && await tilePixels(result, box, crop, before);
+      if (!pixels) continue;
+      const { rgb, flags } = pixels;
+      // Nothing is marked as edited: the whole tile should show what the original shows.
+      const { rgba, report } = colorMatch.harmonize({
+        width, height, coverage: new Uint8Array(width * height), original: { data: before, components: 3 },
+        rendered: { data: rgb, components: 3 }, options: { align: true, colorMatch: true },
+      });
+      if (report.misaligned) continue;
+      if ((upscale.likeness(rgb, before, width, height) ?? 1) < upscale.surelyFits) continue;
+      for (let i = 0; i < flags.length; i++) {
+        if (rgba[i * 4 + 3] < 255) flags[i] = upscale.missing;
+        for (let c = 0; c < 3; c++) rgb[i * 3 + c] = flags[i] ? before[i * 3 + c] : rgba[i * 4 + c];
+      }
+      // Before the tones are locked: those of the original over other things would only smear.
+      const restored = upscale.restoreRedrawn(rgb, before, width, height, flags);
+      if (restored > upscale.mostRedrawn) continue;
+      upscale.lockTones(rgb, before, width, height);
+      if (provider === 'flow') {
+        const { width: across, height: down } = selectionSize(box);
+        const mark = cropFrame.watermarkBox({ frame: { width: across, height: down }, crop: { width: across, height: down } });
+        for (let y = 0; y < height; y++) {
+          if (!isBetween(crop.top + y - box.top, mark.top, mark.bottom)) continue;
+          const from = Math.max(0, mark.left + box.left - crop.left), to = Math.min(width, mark.right + box.left - crop.left);
+          if (to > from) flags.fill(upscale.star, y * width + from, y * width + to);
+        }
+      }
+      picture = { ...crop, rgb, flags, restored: restored > 0 };
+      break;
+    }
+    return picture;
+  } finally {
+    if (result) {
+      app.activeDocument = result;
+      await result.closeWithoutSaving();
+    }
+    await file.delete();
+  }
+}
+
+async function importTiles(task, onWait) {
+  const { selection, provider, units } = task;
+  const folder = await localFileSystem.getTemporaryFolder();
+  let lost = [];
+  return modalWhenFree(async context => {
+    const target = Array.from(app.documents).find(doc => doc.id === selection.id);
+    if (!target || target.width !== selection.width || target.height !== selection.height) throw new Error('Tài liệu gốc đã đóng hoặc đổi kích thước.');
+    if (!psTools.isRgb8(target)) throw new Error('Tài liệu gốc không còn là RGB 8 bit.');
+    const before = app.activeDocument?.id;
+    let pixels;
+    let mask;
+    try {
+      const joiner = upscale.tileJoiner(selection.plan);
+      let joined = null;
+      lost = [];
+      const restored = [];
+      for (const [index, tile] of selection.tiles.entries()) {
+        const picture = await readTile(folder, units[index], tile, selection, provider);
+        if (picture?.restored) restored.push(index + 1);
+        if (!picture) lost.push(index);
+        else if (!lost.length) joined = joiner.add(picture); // after a lost one the rest is only checked
+      }
+      if (lost.length) {
+        throw new Error('Ô ' + lost.map(index => index + 1).join(', ') + ' vẽ khác ảnh gốc quá nhiều nên không ghép được.' +
+          (lost.length < units.length ? ' Các ô khác được giữ; bấm ↻ để chỉ chạy lại ô này.' : ' Bấm ↻ để chạy lại.'));
+      }
+      const { bounds, area, transparency } = selection;
+      const width = bounds.right - bounds.left;
+      const height = bounds.bottom - bounds.top;
+      const coverage = selection.coverage.slice();
+      const flags = upscale.cut(joined.flags, 1, joined, bounds);
+      const starred = flags.some((flag, index) => flag === upscale.star && coverage[index]);
+      softenEdges(coverage, width, height, selection.soften);
+      if (transparency) {
+        const alpha = upscale.cut(transparency, 1, area, bounds);
+        for (let index = 0; index < coverage.length; index++) coverage[index] = Math.round(coverage[index] * alpha[index] / 255);
+      }
+      pixels = await createImageData(upscale.cut(joined.rgb, 3, joined, bounds), {
+        width, height, components: 3, chunky: true, colorSpace: 'RGB', colorProfile: profile,
+      });
+      mask = await createImageData(coverage, { width, height, components: 1, colorSpace: 'Grayscale', colorProfile: 'Gray Gamma 2.2' });
+      app.activeDocument = target;
+      const layerId = await addMaskedLayer(context, target, {
+        history: 'InpaintKit: Upscale', name: 'InpaintKit · Upscale', imageData: pixels, mask, bounds,
+      });
+      return {
+        layerId, message: 'Đã ghép ' + units.length + ' ô thành một layer có mask.' +
+          (restored.length ? ' Ô ' + restored.join(', ') + ' có chỗ model vẽ lệch nên giữ nguyên ảnh gốc ở đó.' : '') +
+          (starred ? ' ⚠ Góc dưới phải có thể dính dấu ngôi sao của Flow.' : '') + ' Giảm Opacity của layer nếu chi tiết quá gắt.',
+      };
+    } finally {
+      pixels?.dispose();
+      mask?.dispose();
+      activateDocument(before);
+    }
+  }, 'InpaintKit: Ghép upscale', onWait).catch(error => {
+    throw lost.length ? Object.assign(new Error(errorMessage(error)), { tiles: lost }) : error;
+  });
 }
 
 // ---- "✨ Tối ưu prompt": Codex turns a short wish into a clear description, shown in the box before anything runs ----
@@ -1346,7 +1839,7 @@ function createRewriter({ field, button, result, gather, grow }) {
 
 // A Connector from before 0.12.3 does not know the swap mode.
 function rewriteMode(action) {
-  return action === 'swap' ? (account?.rewriteSwap ? 'swap' : 'edit') : action || 'edit';
+  return action === 'swap' ? (account?.rewriteSwap ? 'swap' : 'edit') : action === 'fill' ? 'fill' : 'edit';
 }
 
 async function gatherForRewrite() {
@@ -1390,6 +1883,7 @@ function rewriteRequestOf(task) {
 // A task is one press of the run button; each variant in it is a unit with its own state:
 //   queued, running (with the model), importing (has bytes, waiting for or using Photoshop),
 //   done, failed (keeps bytes when only the import failed), cancelled
+// The units of an upscale are its tiles; "ready" is a tile that waits for the others to be joined with.
 const taskLimit = 8;
 const finishedTaskLimit = 5;
 let tasks = [];
@@ -1412,10 +1906,11 @@ function unitLimit(provider) {
   return account?.parallelImages?.[provider] ?? (account?.parallelImages ? 1 : 0);
 }
 
-function addTask(task, count) {
+// payloads: for an upscale, what each tile sends.
+function addTask(task, count, payloads) {
   task.id = ++taskCounter;
   task.addedAt = Date.now();
-  task.units = Array.from({ length: count }, () => ({ state: 'queued', stage: '' }));
+  task.units = Array.from({ length: count }, (_, index) => ({ state: 'queued', stage: '', payload: payloads?.[index] }));
   task.settled = false;
   buildTaskCard(task);
   tasks.unshift(task);
@@ -1434,7 +1929,7 @@ function pumpTasks() {
       const used = limit ? running.filter(provider => provider === task.provider).length : running.length;
       if (used >= (limit || 1)) continue;
       // Flow draws up to four variants in one run, so the request is prepared and sent only once.
-      const batch = task.provider === 'flow' ? task.units.filter(item => item.state === 'queued').slice(0, 4) : [unit];
+      const batch = task.provider === 'flow' && !task.upscale ? task.units.filter(item => item.state === 'queued').slice(0, 4) : [unit];
       for (const item of batch) {
         running.push(task.provider);
         item.state = 'running';
@@ -1461,7 +1956,7 @@ async function runUnits(task, units) {
   // Units of one run are only ever cancelled together.
   const [lead] = units;
   try {
-    const payload = task.provider === 'flow' ? { ...task.payload, count: units.length } : task.payload;
+    const payload = task.upscale ? lead.payload : task.provider === 'flow' ? { ...task.payload, count: units.length } : task.payload;
     const result = await call(payload, undefined, {
       onJob(job) {
         lead.job = job;
@@ -1485,7 +1980,7 @@ async function runUnits(task, units) {
     units.forEach((unit, index) => {
       unit.modelMs = Date.now() - now;
       unit.bytes = images[index];
-      unit.state = unit.cancelled ? 'cancelled' : unit.bytes ? 'importing' : 'failed';
+      unit.state = unit.cancelled ? 'cancelled' : !unit.bytes ? 'failed' : task.upscale ? 'ready' : 'importing';
       if (unit.state === 'failed') unit.error = new Error('Flow chỉ trả ' + images.length + '/' + units.length + ' ảnh.');
     });
   } catch (error) {
@@ -1498,6 +1993,7 @@ async function runUnits(task, units) {
     lead.job = undefined;
   }
   for (const unit of units) if (unit.state === 'importing') queueImport(task, unit);
+  if (task.upscale) joinWhenReady(task);
   settleTask(task);
   pumpTasks();
 }
@@ -1559,7 +2055,7 @@ async function settleTask(task) {
   task.duration = Date.now() - (task.startedAt ?? task.addedAt);
   if (done.length && !task.remembered) {
     task.remembered = true;
-    rememberRun(task.instruction, task.edit, task.duration, task.fill ? 'fill' : task.swap ? 'swap' : '');
+    rememberRun(task.instruction, task.edit, task.duration, task.fill ? 'fill' : task.swap ? 'swap' : task.upscale ? 'upscale' : '');
   }
   const last = task.units.filter(unit => unit.error && unit.state === 'failed').pop();
   task.failure = last ? errorAction(last.error) : undefined;
@@ -1573,12 +2069,14 @@ async function settleTask(task) {
 
 function retryTask(task) {
   for (const unit of task.units) {
-    if (unit.state !== 'failed') continue;
-    if (unit.bytes) queueImport(task, unit);
+    if (unit.state !== 'failed' && !(task.upscale && unit.state === 'cancelled')) continue;
+    if (unit.bytes && task.upscale) Object.assign(unit, { state: 'ready', error: undefined });
+    else if (unit.bytes) queueImport(task, unit);
     else Object.assign(unit, { state: 'queued', stage: '', cancelled: false, error: undefined });
   }
   task.startedAt = undefined;
   task.settled = false;
+  if (task.upscale) joinWhenReady(task);
   pumpTasks();
 }
 
@@ -1695,6 +2193,7 @@ async function markCancelled(unit) {
 function cancelTask(task) {
   for (const unit of task.units) {
     if (unit.state === 'queued') unit.state = 'cancelled';
+    else if (unit.state === 'ready') Object.assign(unit, { state: 'cancelled', bytes: undefined });
     else if (unit.state === 'running' && !unit.cancelled) {
       unit.cancelled = true;
       unit.stage = 'Đang hủy…';
@@ -1786,18 +2285,18 @@ function taskSummary(task) {
   if (!task.settled) {
     const current = task.units.find(unit => unit.state === 'importing') ?? task.units.find(unit => unit.state === 'running');
     if (!current) return task.settling ? 'Đang gom biến thể…' : done.length || failed.length ? 'Đang chờ đến lượt…' : 'Đang chờ…';
-    return (many ? (done.length + failed.length) + '/' + task.units.length + ' xong · ' : '') + current.stage;
+    return (many ? (done.length + failed.length + of('ready').length) + '/' + task.units.length + ' xong · ' : '') + current.stage;
   }
   const parts = [];
   if (done.length) {
     const layers = done.filter(unit => unit.result.layerId != null).length;
-    parts.push('✓ ' + (!layers ? done[0].result.message
+    parts.push('✓ ' + (!layers || task.upscale ? done[0].result.message
       : layers > 1 ? 'Đã thêm ' + layers + ' biến thể vào group.' : 'Đã thêm layer có mask.'));
   }
   if (done.some(unit => unit.result.misaligned)) parts.push('⚠ Ảnh trả về không khớp khung gốc, xem Chi tiết.');
   if (failed.length) {
     const reason = typeof task.failure === 'string' ? task.failure : task.failure?.text ?? '';
-    parts.push('✗ ' + (many ? failed.length + ' ảnh lỗi: ' : '') + reason);
+    parts.push('✗ ' + (many ? failed.length + (task.upscale ? '/' + task.units.length + ' ô lỗi: ' : ' ảnh lỗi: ') : '') + reason);
   }
   if (!done.length && !failed.length) parts.push('Đã hủy.');
   return parts.join(' ');
@@ -1809,7 +2308,7 @@ function taskDetails(task) {
   if (task.swap) lines.push('Đổi thành: ' + task.swap.name);
   if (task.instruction) lines.push('Mô tả: ' + task.instruction);
   task.units.forEach((unit, index) => {
-    const name = task.units.length > 1 ? 'Biến thể ' + (index + 1) + ': ' : '';
+    const name = task.units.length > 1 ? (task.upscale ? 'Ô ' : 'Biến thể ') + (index + 1) + ': ' : '';
     if (unit.state === 'done') {
       lines.push(name + unit.result.message, '⏱ ' + task.providerLabel + ' ' + seconds(unit.modelMs) + ' · Đưa vào Photoshop ' + seconds(unit.importMs));
     } else if (unit.state === 'failed') lines.push(name + errorMessage(unit.error));
@@ -1866,7 +2365,7 @@ function renderTasks() {
   byId('task-clear').hidden = !tasks.some(task => task.settled);
   for (const task of tasks) {
     const { view } = task;
-    setText(view.title, [task.title + (task.units.length > 1 ? ' ×' + task.units.length : ''), task.providerLabel, task.documentName].filter(Boolean).join(' · '));
+    setText(view.title, [task.title + (task.units.length > 1 ? (task.upscale ? ' ' + task.units.length + ' ô' : ' ×' + task.units.length) : ''), task.providerLabel, task.documentName].filter(Boolean).join(' · '));
     const time = task.settled ? task.duration : task.startedAt ? Date.now() - task.startedAt : null;
     setText(view.time, time == null ? '' : clock(time));
     const summary = taskSummary(task);
@@ -1908,6 +2407,7 @@ function loadHistory() {
 
 function historySelectionAction(item) {
   if (item.swap || item.action === 'swap') return 'swap';
+  if (item.action === 'upscale') return 'upscale';
   if (item.fill || item.expand || (item.edit && !item.prompt.trim())) return 'fill';
   return '';
 }
@@ -1951,7 +2451,7 @@ function renderHistory() {
     const button = plainButton(el('div', { class: 'btn recent-row', role: 'button', tabindex: '0' }));
     const action = historySelectionAction(item);
     const actionLabel = item.expand ? 'Mở rộng cảnh'
-      : action === 'fill' ? selectionActionLabels.fill : item.action === 'swap' ? '⇄' : '';
+      : action === 'fill' ? selectionActionLabels.fill : item.action === 'swap' ? '⇄' : action === 'upscale' ? selectionActionLabels.upscale : '';
     const label = [actionLabel, item.swap ? historyText(item) : item.prompt].filter(Boolean).join(' · ') || 'Điền theo cảnh';
     const took = Number.isFinite(item.duration) ? clock(item.duration) + ' · ' : '';
     button.textContent = took + label.replace(/\s+/g, ' ').slice(0, 160);
@@ -2618,6 +3118,11 @@ function syncOptions() {
   byId('options-row').hidden = !compact || toolsMode;
   byId('provider-row').hidden = toolsMode || !choices || (compact && optionOpen !== 'provider');
   byId('variant-row').hidden = toolsMode || (compact && (optionOpen !== 'variant' || !editMode));
+  // The row stays for the level and the time; the number of variants means nothing for an upscale.
+  byId('variant-buttons').hidden = !editMode || upscaling();
+  byId('variant-label').textContent = editMode && !upscaling() ? 'Biến thể' : 'Mức';
+  byId('upscale-row').hidden = !upscaling();
+  byId('upscale-note').hidden = !upscaling();
   if (!compact) return;
   const provider = providerChoices().find(item => item.id === currentProvider());
   const paint = (id, hidden, open, label, title) => {
@@ -2628,7 +3133,7 @@ function syncOptions() {
     node.setAttribute('aria-expanded', String(open));
   };
   paint('provider-toggle', !choices, optionOpen === 'provider', provider?.label ?? providerName(), 'Đổi model ảnh: ' + providerName());
-  paint('variant-toggle', !editMode, optionOpen === 'variant', '×' + variantChoice, 'Số biến thể: ' + variantChoice);
+  paint('variant-toggle', !editMode || upscaling(), optionOpen === 'variant', '×' + variantChoice, 'Số biến thể: ' + variantChoice);
 }
 
 function setOptionOpen(option) {
@@ -2668,7 +3173,7 @@ function renderLevel() {
   if (!levels) levelOpen = false;
   const toggle = byId('level-toggle');
   const limit = unitLimit(currentProvider()) || 1;
-  byId('level-time').textContent = '≈ ' + clock(expectedImageMs() * (useFlow() ? 1 : Math.ceil((editMode ? variantChoice : 1) / limit)));
+  byId('level-time').textContent = '≈ ' + clock(expectedImageMs() * (upscaling() ? Math.ceil((upscaleQuotes[upscaleChoice]?.count ?? upscale.tileLimits.saving) / limit) : useFlow() ? 1 : Math.ceil((editMode ? variantChoice : 1) / limit)));
   byId('level-name').textContent = levels?.label ?? '';
   byId('level-arrow').hidden = !levels;
   toggle.setAttribute('class', levels ? 'can-open' : '');
@@ -2690,7 +3195,7 @@ for (const option of ['provider', 'variant']) {
 const toggleLevel = () => { if (!busy && imageLevels()) setLevelOpen(!levelOpen); };
 byId('recent-toggle').addEventListener('click', () => { if (!busy) setHistoryOpen(!historyOpen); });
 for (const id of ['settings-toggle', 'connect', 'generate', 'edit', 'tools', 'restore-selection', 'copy-image', 'add-selection-reference', 'add-layer-reference',
-  'add-document-reference', 'add-reference', 'fill-action', 'swap-action', 'rewrite', 'preview-send', 'recent-toggle',
+  'add-document-reference', 'add-reference', 'fill-action', 'swap-action', 'upscale-action', 'rewrite', 'preview-send', 'recent-toggle',
   'provider-toggle', 'variant-toggle']) plainButton(byId(id));
 byId('level-toggle').addEventListener('click', toggleLevel);
 byId('level-toggle').addEventListener('keydown', event => {
@@ -2842,9 +3347,6 @@ function setMode(edit, tools = false) {
   byId('context-card').hidden = !edit;
   byId('preview-send').hidden = !edit;
   closeSendPreview();
-  // A new picture has no variants, but the row still holds the level and the time.
-  byId('variant-buttons').hidden = !edit;
-  byId('variant-label').textContent = edit ? 'Biến thể' : 'Mức';
   levelOpen = false;
   optionOpen = null;
   syncOptions();
@@ -4748,8 +5250,13 @@ byId('save-preset').addEventListener('click', () => run(() => {
 byId('cancel').addEventListener('click', requestCancel);
 
 // ---- Composer: selection actions, variants, prompt height ----
-const selectionActionLabels = { '': 'Sửa vùng chọn', fill: 'Generative fill', swap: 'Đổi nhân vật' };
+const selectionActionLabels = { '': 'Sửa vùng chọn', fill: 'Generative fill', swap: 'Đổi nhân vật', upscale: 'Upscale' };
 let activeSelectionAction = '';
+const upscaleChoices = { saving: 'Tiết kiệm', sharpest: 'Nét nhất' };
+let upscaleChoice = savedSettings.get('ttpq.upscale-tiles') === 'sharpest' ? 'sharpest' : 'saving';
+let upscaleQuotes = {}; // choice -> what quoteUpscale() gave last
+let upscaleShown = '';
+const upscaling = () => editMode && !toolsMode && activeSelectionAction === 'upscale';
 
 const transparentCanvasPrompt = 'Trong ảnh đầu vào, màu xám dùng để biểu thị phần canvas trong suốt.';
 
@@ -4783,7 +5290,7 @@ let swapAuto = false;
 let swapDismissed = false;
 
 function syncSwap() {
-  if (!editMode || toolsMode || activeSelectionAction === 'fill') return;
+  if (!editMode || toolsMode || activeSelectionAction === 'fill' || activeSelectionAction === 'upscale') return;
   if (mentionsIn(byId('prompt').value ?? '', mentionNames()).some(({ swap }) => swap)) {
     if (activeSelectionAction || swapDismissed) return;
     swapAuto = true;
@@ -4824,7 +5331,7 @@ const promptRewriter = createRewriter({
 // Stays while the first words are typed: the footer grows upward, so hiding it then would move the field.
 function syncPromptHint() {
   syncSwap();
-  byId('prompt-hint').hidden = activeSelectionAction !== 'swap' && Boolean((byId('prompt').value ?? '').trim());
+  byId('prompt-hint').hidden = activeSelectionAction !== 'swap' && !upscaling() && Boolean((byId('prompt').value ?? '').trim());
 }
 // Not while the mouse is still down: the field loses focus on mousedown, and the buttons above it
 // (✨ Tối ưu prompt) would move before mouseup, so the click that blurred it would miss them.
@@ -4842,9 +5349,10 @@ byId('prompt').addEventListener('blur', () => {
 });
 
 function updatePromptComposer() {
-  byId('rewrite').hidden = toolsMode;
+  byId('rewrite').hidden = toolsMode || upscaling();
   const fill = activeSelectionAction === 'fill';
   byId('prompt-label').textContent = toolsMode ? (compact ? 'Yêu cầu' : 'Yêu cầu cho Codex · Photoshop')
+    : upscaling() ? (compact ? 'Ghi chú (nếu cần)' : 'Ghi chú cho Upscale (không bắt buộc)')
     : fill ? (compact ? 'Mô tả (nếu cần)' : 'Mô tả nội dung điền (không bắt buộc)')
       : compact ? 'Mô tả' : !editMode ? 'Mô tả ảnh' : activeSelectionAction === 'swap' ? 'Thay ai bằng ai' : 'Mô tả chỉnh sửa';
   byId('prompt-label').setAttribute('title', byId('prompt-label').textContent);
@@ -4856,10 +5364,11 @@ function paintPromptHint() {
   const hint = byId('prompt-hint');
   hint.textContent = toolsMode ? 'Ví dụ: gom các layer InpaintKit vào một group'
     : !editMode ? 'Ví dụ: khung truyện trong sân chùa lúc bình minh'
+      : upscaling() ? 'Vẽ lại vùng chọn thành nhiều ô cho nét hơn, mỗi ô tốn một lượt ảnh. Không chọn vùng thì làm cả ảnh.'
       : activeSelectionAction === 'fill' ? 'Để trống để điền theo cảnh xung quanh'
         : activeSelectionAction === 'swap' ? 'Ví dụ: thay người bên trái bằng @Lan. Đổi cả quần áo thì ghi thêm: cả trang phục.'
           : 'Ví dụ: đổi chiếc cốc bên trái sang xanh cobalt';
-  hint.setAttribute('class', activeSelectionAction === 'swap' && editMode ? 'hint wrap' : 'hint');
+  hint.setAttribute('class', (activeSelectionAction === 'swap' || upscaling()) && editMode ? 'hint wrap' : 'hint');
   hint.setAttribute('title', hint.textContent);
 }
 
@@ -4871,15 +5380,17 @@ function setSelectionAction(action) {
 
 function switchAction(action) {
   activeSelectionAction = action;
-  for (const choice of ['fill', 'swap']) {
+  for (const choice of ['fill', 'swap', 'upscale']) {
     byId(choice + '-action').setAttribute('aria-pressed', String(action === choice));
     byId(choice + '-action').setAttribute('data-active', String(action === choice));
   }
   updatePromptComposer();
+  if (upscaling()) renderUpscale();
   updateSubmitLabel();
+  syncOptions();
 }
 
-for (const action of ['fill', 'swap']) {
+for (const action of ['fill', 'swap', 'upscale']) {
   byId(action + '-action').addEventListener('click', () => {
     if (busy) return;
     const off = activeSelectionAction === action;
@@ -4940,7 +5451,40 @@ function updateSubmitLabel() {
     return;
   }
   const base = editMode ? selectionActionLabels[activeSelectionAction] : 'Tạo ảnh mới';
-  byId('submit').textContent = editMode && variantChoice > 1 ? base + ' ×' + variantChoice : base;
+  const quote = upscaling() ? upscaleQuotes[upscaleChoice] : null;
+  byId('submit').textContent = quote && !quote.small && !quote.large ? base + ' · ' + quote.count + ' lượt'
+    : editMode && variantChoice > 1 && !upscaling() ? base + ' ×' + variantChoice : base;
+}
+
+// Follows the selection: how many pictures each choice takes is shown before anything is spent.
+function renderUpscale() {
+  try {
+    for (const choice of Object.keys(upscaleChoices)) upscaleQuotes[choice] = quoteUpscale(choice);
+  } catch {
+    upscaleQuotes = {};
+  }
+  const quote = upscaleQuotes[upscaleChoice];
+  const usable = quote && !quote.small && !quote.large;
+  const count = choice => (usable ? ' · ' + upscaleQuotes[choice].count + ' lượt' : '');
+  const { saving, sharpest } = upscaleQuotes;
+  const note = !quote ? 'Mỗi ô tốn một lượt ảnh. Mở ảnh và chọn vùng để biết số lượt.'
+    : quote.small ? 'Vùng này đã vừa một ảnh của ' + providerName() + ', chia ô không nét hơn. Bấm Upscale để tạo bản sao phóng to (chưa tốn lượt ảnh).'
+      : quote.large ? 'Vùng quá lớn (tối đa khoảng 50 triệu điểm ảnh, ví dụ 8600×5800 px). Chọn vùng nhỏ hơn.'
+        : 'Tốn ' + quote.count + ' lượt ảnh · ' + quote.columns + '×' + quote.rows + ' ô · ' +
+          (quote.enlarged <= upscale.enough ? 'đủ nét' : 'mỗi ô còn phóng ' + times(quote.enlarged) + (quote.enlarged >= softEnlargement ? ', sẽ mềm' : ', hơi mềm')) +
+          (saving.count === sharpest.count ? '. Vùng này hai mức như nhau.' : '.');
+  const key = [upscaleChoice, count('saving'), count('sharpest'), note, currentProvider()].join('|');
+  if (key === upscaleShown) return;
+  upscaleShown = key;
+  segmentedControl(byId('upscale-buttons'), Object.entries(upscaleChoices).map(([id, name]) => ({
+    id, label: name + count(id), title: name + ' · tối đa ' + upscale.tileLimits[id] + ' ô, mỗi ô một lượt ảnh. Panel dùng ít ô hơn khi đã đủ nét.',
+  })), upscaleChoice, id => {
+    upscaleChoice = id;
+    savedSettings.set('ttpq.upscale-tiles', id);
+    renderUpscale();
+  }, { check: false });
+  byId('upscale-note').textContent = note;
+  updateSubmitLabel();
 }
 
 function renderVariantButtons() {

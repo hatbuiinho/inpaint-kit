@@ -40,7 +40,7 @@ const referenceRoleGuidance = new Map([
 ]);
 // Image jobs run side by side up to these limits. Antigravity's image quota is small, so those go one
 // at a time; ChatGPT and Flow get a browser tab for each.
-const parallelImages = { codex: 3, antigravity: 1, flow: flowPlaces, chatgpt: 2 };
+const parallelImages = { codex: 4, antigravity: 1, flow: flowPlaces, chatgpt: 4 };
 // Other work next to images, how many of each kind at once. A whole chapter asks for many scenes.
 const parallelWork = { light: 1, rewrite: 1, 'layout-plan': 1, 'script-translate': 1, 'scene-ideas': 3, 'scene-prompt': 3, 'scene-staging': 3, storyboard: 1, picture: 1, 'flow-warm': flowPlaces, 'picture-look': 3, 'chapter-direct': 1, 'picture-check': 3 };
 // Short jobs that may run next to images, one at a time. Everything else (sign-in, updates,
@@ -408,7 +408,7 @@ async function statusReply(request, account) {
     staging: true,
     arranging: true, pairing: true, moving: true, leading: true, melting: true, folding: true, siding: true, roomy: true, cornering: true, small: true, // layout-plan tells how the chapter reads, the panel divides it
     chatWeb: true,
-    parallelImages: { ...parallelImages, flow: 1 }, // the Photoshop panel draws its variants in one run of Flow
+    parallelImages, // for the Photoshop panel
     pictureLimits: parallelImages, // for the InDesign panel
     models: signedIn ? await listImageWorkflowModels(request) : [],
     maxReferences,

@@ -140,11 +140,24 @@ Gõ ý muốn ngắn (ví dụ "cho áo đẹp hơn") rồi bấm **✨ Tối ư
 - Dùng được cho **Sửa vùng chọn**, **Đổi nhân vật**, **Generative fill**, **Tạo ảnh** và form **✎**. Ở Đổi nhân vật, Codex ghi thêm nét nhận dạng thấy trong ảnh profile; cần Connector cùng bản với panel.
 - Phần gọi Codex và lời chỉ dẫn nằm ở `rewrite.mjs`.
 
+## Upscale
+
+Bấm **⤢ Upscale** rồi chạy để vẽ lại một vùng lớn cho nét hơn (không chọn vùng thì làm cả ảnh). Dùng được với Codex, ChatGPT và Flow.
+
+- **Tiết kiệm** dùng tối đa 4 ô, **Nét nhất** tối đa 9 ô. Panel chọn số ô ít nhất mà vẫn đủ nét, và ghi số lượt ảnh ngay trên hai nút, dòng bên dưới và nút chạy.
+- Panel chia vùng thành các ô chồng mép, gửi cùng lúc, căn từng ô theo ảnh gốc, giữ mảng màu của ảnh gốc rồi nối ở chỗ các ô giống nhau nhất. Kết quả là một layer `InpaintKit · Upscale` có mask. Mỗi ô tốn một lượt ảnh.
+- Mỗi ô có kèm ảnh thu nhỏ toàn vùng, trừ khi đã đính đủ 4 ảnh tham chiếu. Ô mô tả là ghi chú thêm, không bắt buộc.
+- Vùng đã vừa một ảnh của model thì chia ô không lợi. Panel đề nghị tạo bản sao phóng to (gộp layer) để chạy trên đó; file gốc không đổi.
+- Mỗi ô được so từng phần với ảnh gốc. Chỗ nhỏ bị vẽ lệch thì giữ ảnh gốc ở đó; lệch nhiều thì panel không ghép và bạn bấm ↻ để chạy lại riêng ô đó.
+- Vùng tối đa khoảng 50 triệu điểm ảnh, ví dụ 8600×5800 px. Vùng quá lớn so với số ô thì mỗi ô vẫn phải phóng; panel ghi mức phóng trước khi chạy.
+- Model trả ô sai tỉ lệ (Codex hay làm vậy với ô dài) thì panel tự đo và căn lại theo ảnh gốc. Ô nào lỗi hoặc vẽ khác hẳn thì bấm **↻** để chỉ chạy lại ô đó. Mặt nhỏ, chữ và hoa văn đều vẫn có thể bị vẽ khác: xem lại, xóa bớt trên mask hoặc giảm Opacity.
+- Với Flow, chỗ nối né dấu ngôi sao, nhưng góc dưới phải của cả vùng vẫn có thể dính.
+
 ## Chạy nhiều tác vụ ảnh
 
 Bấm chạy xong, panel đọc vùng chọn rồi mở khóa ngay để chọn vùng khác hoặc tài liệu khác. Mỗi lần bấm là một ô nhỏ trong danh sách tác vụ; ảnh, mô tả, tham chiếu và cài đặt được giữ lại đúng như lúc bấm.
 
-- Codex chạy tối đa 3 ảnh cùng lúc, ChatGPT 2 ảnh, Nano Banana và Flow mỗi bên 1 ảnh; phần còn lại xếp hàng. Danh sách nhận tối đa 8 tác vụ chưa xong.
+- Codex, ChatGPT và Flow chạy tối đa 4 ảnh cùng lúc mỗi bên, Nano Banana 1 ảnh; phần còn lại xếp hàng. Danh sách nhận tối đa 8 tác vụ chưa xong.
 - Ảnh xong được đặt lần lượt vào đúng tài liệu gốc, giữ nguyên tài liệu và layer bạn đang chọn. Photoshop đang bận (hộp thoại, Free Transform…) thì panel tự thử lại trong 10 phút.
 - Tài liệu gốc đã đóng hoặc đổi kích thước: ảnh được giữ trong danh sách, bấm **↓** (ghép lại) hoặc **↗** (mở ảnh riêng) mà không tốn thêm lượt.
 - Hai vùng chồng nhau vẫn chạy được, nhưng ảnh sau không thấy kết quả của ảnh trước.
@@ -274,7 +287,7 @@ Tạo ảnh bằng một đoạn chat trên trang ChatGPT, trong cùng cửa s�
 Sau đó chọn **ChatGPT** ở mục Model.
 
 - **Rủi ro:** điều khoản của OpenAI cấm lấy kết quả ChatGPT bằng cách tự động. Tài khoản có thể bị hạn chế, kể cả phần Codex nếu dùng cùng tài khoản.
-- Mỗi ảnh là một đoạn chat mới và nằm trong lịch sử ChatGPT; xóa ở đó khi không cần. Tối đa 2 ảnh chạy cùng lúc, mỗi ảnh một tab riêng; đoạn chat bạn tự mở trong cửa sổ đó không bị đụng tới.
+- Mỗi ảnh là một đoạn chat mới và nằm trong lịch sử ChatGPT; xóa ở đó khi không cần. Tối đa 4 ảnh chạy cùng lúc, mỗi ảnh một tab riêng; đoạn chat bạn tự mở trong cửa sổ đó không bị đụng tới.
 - **Mức trả lời** chọn bằng nút mức cạnh thời gian ước tính ở màn hình chính: **Instant** (mặc định, nhanh nhất), các mức suy nghĩ lâu hơn mà tài khoản có, hoặc **Theo cửa sổ Chrome**. Danh sách được đọc khi bấm **3 · Kết nối**. ChatGPT nhớ mức này cho cả tài khoản, nên các đoạn chat mới của bạn cũng theo mức vừa chọn.
 - Để cửa sổ Chrome mở và không thao tác trong các tab ChatGPT do Connector mở khi đang tạo ảnh. Gặp yêu cầu xác minh thì Connector dừng và đưa cửa sổ lên để bạn tự xử lý.
 - ChatGPT đổi giao diện thì tính năng này có thể ngừng chạy cho tới khi TTPQ cập nhật.
@@ -389,8 +402,8 @@ tài liệu InDesign có chữ, vùng vẽ và PSD tạm đã link sẵn. Cần 
 
 **Tạo ảnh bằng Google Flow (thử nghiệm):** mở **Cài đặt › Tạo ảnh**, chọn **Flow** và cỡ ảnh (nên dùng 2K để in), rồi làm
 3 bước Đăng nhập, Cho phép, Kết nối. Đã thiết lập ở panel Photoshop thì chỉ cần **Kiểm tra**. Nghĩ ý tưởng và viết
-prompt vẫn dùng Codex, nên vẫn cần đăng nhập ChatGPT. Khi vẽ song song, Connector mở tối đa 3 tab Flow, với các dự án
-“TTPQ AI Studio”, “TTPQ AI Studio 2” và “TTPQ AI Studio 3”.
+prompt vẫn dùng Codex, nên vẫn cần đăng nhập ChatGPT. Khi vẽ song song, Connector mở tối đa 4 tab Flow, với các dự án
+“TTPQ AI Studio”, “TTPQ AI Studio 2”, “TTPQ AI Studio 3” và “TTPQ AI Studio 4”.
 
 Có sẵn kịch bản hình ảnh của chương (file Word `T54_Chuong4_KichBanHinhAnh_Storyboard.docx`, do skill
 *kich-ban-hinh-anh* viết ra) thì bấm **Storyboard…** ở phần Kịch bản:
